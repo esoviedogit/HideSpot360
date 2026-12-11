@@ -1,0 +1,31 @@
+@if (phase !== 'LOBBY') {
+  <section
+    class="radar-shell"
+    [class.expanded]="isExpanded"
+    [class.results]="phase === 'FINISHED'"
+    aria-label="Mapa de juego"
+  >
+    <div #mapContainer class="map-container"></div>
+    @if (phase !== 'FINISHED') {
+      <button
+        class="expand-button"
+        type="button"
+        [attr.aria-label]="isExpanded ? 'Contraer mapa' : 'Expandir mapa'"
+        (click)="toggleExpanded()"
+      >
+        {{ isExpanded ? '−' : '+' }}
+      </button>
+    }
+    @if (isSearching()) {
+      <div class="map-message">Buscando panorámica 360°…</div>
+    } @else if (error()) {
+      <div class="map-message error" role="alert">{{ error() }}</div>
+    }
+    @if (canNavigate && phase !== 'FINISHED') {
+      <span class="map-hint">Toca una calle para saltar a una panorámica</span>
+    }
+    @if (phase === 'FINISHED') {
+      <span class="map-hint result-hint">Escondite y acercamiento de los buscadores</span>
+    }
+  </section>
+}

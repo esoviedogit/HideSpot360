@@ -4,6 +4,16 @@ This project was generated using [Angular CLI](https://github.com/angular/angula
 
 ## Development server
 
+Before starting the development server, if the local environment file does not exist, create it from the safe example and configure a restricted Mapillary token and the Supabase Publishable key:
+
+```powershell
+if (-not (Test-Path src/environments/environment.development.ts)) {
+  Copy-Item src/environments/environment.example.ts src/environments/environment.development.ts
+}
+```
+
+`environment.development.ts` is ignored by Git. Set `supabaseKey` to the project's `sb_publishable_...` key in that file; the Supabase URL is already provided. The development build replaces `environment.ts` with this file. Production builds use the placeholders in `environment.ts`; configure valid public client keys before deployment. These client-side keys are included in browser bundles, so use publishable keys only and restrict provider access to the intended origins.
+
 To start a local development server, run:
 
 ```bash

@@ -1,0 +1,197 @@
+@if (!gameRoom.roomState() || gameRoom.phase() === 'LOBBY') {
+  <aside class="lobby-card" aria-label="Sala multijugador">
+    @if (!gameRoom.roomState()) {
+      <header class="lobby-header">
+        <div class="brand-mark">H</div>
+        <div>
+          <p class="eyebrow">HIDESPOT 360</p>
+          <h1>Juega a las escondidas</h1>
+        </div>
+      </header>
+
+      <label class="field-label" for="nickname">Tu apodo</label>
+      <input
+        id="nickname"
+        class="text-field"
+        name="nickname"
+        [(ngModel)]="nickname"
+        maxlength="20"
+        placeholder="¿Cómo te llamas?"
+        autocomplete="nickname"
+      />
+
+      <section class="avatar-picker" aria-label="Personaliza tu avatar">
+        <img class="avatar-preview" [src]="avatarPreviewUrl" alt="Vista previa del avatar" />
+        <div class="avatar-controls">
+          <span class="avatar-label">Tu avatar</span>
+          <div class="avatar-styles">
+            @for (option of avatarStyles; track option.value) {
+              <button
+                class="avatar-style-button"
+                [class.selected]="avatarStyle === option.value"
+                [attr.aria-pressed]="avatarStyle === option.value"
+                type="button"
+                (click)="selectAvatarStyle(option.value)"
+              >
+                {{ option.label }}
+              </button>
+            }
+          </div>
+          <button class="regenerate-button" type="button" (click)="regenerateAvatarSeed()">
+            Regenerar avatar
+          </button>
+        </div>
+      </section>
+
+      <div class="action-grid">
+        <button
+          class="primary-button"
+          type="button"
+          [disabled]="gameRoom.isBusy()"
+          (click)="createRoom()"
+        >
+          {{ gameRoom.isBusy() ? 'Conectando…' : 'Crear sala' }}
+        </button>
+        <div class="join-row">
+          <input
+            class="text-field code-field"
+            name="roomCode"
+            [(ngModel)]="roomCodeInput"
+            maxlength="6"
+            placeholder="Código"
+            aria-label="Código de sala"
+            (ngModelChange)="roomCodeInput = $event.toUpperCase()"
+          />
+          <button
+            class="secondary-button"
+            type="button"
+            [disabled]="gameRoom.isBusy()"
+            (click)="joinRoom()"
+          >
+            Unirse
+          </button>
+        </div>
+      </div>
+    } @else {
+      <header class="room-header">
+        <div>
+          <p class="eyebrow">SALA DE JUEGO</p>
+          <h1>Esperando jugadores</h1>
+        </div>
+        <button class="icon-button" type="button" aria-label="Salir de la sala" (click)="gameRoom.leaveRoom()">
+          ×
+        </button>
+      </header>
+
+      <div class="invite-code">
+        <span>{{ gameRoom.roomCode() }}</span>
+        <button class="copy-button" type="button" (click)="copyInvitation()">
+          {{ copied ? 'Copiado' : 'Copiar enlace' }}
+        </button>
+      </div>
+    }
+
+    @if (!gameRoom.roomState() || gameRoom.isHost()) {
+      <section class="settings-section">
+        <div class="section-title">
+          <span>Configuración</span>
+          @if (gameRoom.roomState()) {
+            <span class="host-badge">ANFITRIÓN</span>
+          }
+        </div>
+
+        <label class="field-label" for="city">Ciudad</label>
+        <select
+          id="city"
+          class="text-field"
+          name="city"
+          [(ngModel)]="selectedCity"
+          (ngModelChange)="onSettingsChanged()"
+        >
+          @for (city of cities; track city.name) {
+            <option [ngValue]="city">{{ city.name }}</option>
+          }
+        </select>
+
+        <div class="duration-grid">
+          <label>
+            <span class="field-label">Tiempo para esconderse</span>
+            <select
+              class="text-field"
+              name="hideSeconds"
+              [(ngModel)]="hideSeconds"
+              (ngModelChange)="onSettingsChanged()"
+            >
+              <option [ngValue]="30">30 s</option>
+              <option [ngValue]="60">1 min</option>
+              <option [ngValue]="120">2 min</option>
+              <option [ngValue]="180">3 min</option>
+            </select>
+          </label>
+          <label>
+            <span class="field-label">Tiempo de búsqueda</span>
+            <select
+              class="text-field"
+              name="seekSeconds"
+              [(ngModel)]="seekSeconds"
+              (ngModelChange)="onSettingsChanged()"
+            >
+              <option [ngValue]="60">1 min</option>
+              <option [ngValue]="180">3 min</option>
+              <option [ngValue]="300">5 min</option>
+              <option [ngValue]="600">10 min</option>
+            </select>
+          </label>
+        </div>
+      </section>
+    } @else {
+      <p class="guest-hint">El anfitrión elegirá la ciudad y la duración de la partida.</p>
+    }
+
+    @if (gameRoom.roomState()) {
+      <section class="players-section">
+        <div class="section-title">
+          <span>Jugadores conectados</span>
+          <span class="player-count">{{ gameRoom.players().length }}</span>
+        </div>
+        <ul class="player-list">
+          @for (player of gameRoom.players(); track player.id) {
+            <li>
+              <img
+                class="connected-avatar"
+                [src]="avatarUrl(player.avatarStyle, player.avatarSeed || player.nickname)"
+                [alt]="'Avatar de ' + player.nickname"
+              />
+              <span class="online-dot"></span>
+              <span>{{ player.nickname }}</span>
+              @if (player.isHost) {
+                <span class="host-badge">ANFITRIÓN</span>
+              }
+            </li>
+          }
+        </ul>
+
+        @if (gameRoom.isHost()) {
+          <button
+            class="primary-button start-button"
+            type="button"
+            [disabled]="gameRoom.players().length < 2"
+            (click)="gameRoom.startGame()"
+          >
+            Iniciar partida
+          </button>
+          @if (gameRoom.players().length < 2) {
+            <p class="helper-text">Esperando al menos otro jugador…</p>
+          }
+        }
+      </section>
+    }
+
+    @if (gameRoom.error()) {
+      <p class="error-message" role="alert">{{ gameRoom.error() }}</p>
+    }
+    @if (copyError) {
+      <p class="error-message" role="alert">{{ copyError }}</p>
+    }
+  </aside>
+}
