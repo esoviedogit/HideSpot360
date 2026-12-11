@@ -17,6 +17,7 @@ describe('ScoreCalculatorService', () => {
     position: null,
     closestPosition: null,
     closestDistanceMeters,
+    pathHistory: [],
     roundScore: 0,
     totalScore: 0
   });

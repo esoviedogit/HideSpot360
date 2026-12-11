@@ -26,6 +26,7 @@ describe('AppComponent', () => {
       'leaveRoom',
       'broadcastGameState',
       'broadcastPlayerMove',
+      'broadcastCaptureAttempt',
       'updatePlayerPresence',
       'onRoomEvent'
     ]);

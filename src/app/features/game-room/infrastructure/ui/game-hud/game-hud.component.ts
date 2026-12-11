@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, EventEmitter, Output, signal } from '@angular/core';
+import { Component, computed, effect, EventEmitter, Output, signal } from '@angular/core';
 import { GeoPosition } from '../../../domain/models/geo-position';
 import { RadarMapComponent } from '../../../../radar-map/infrastructure/ui/radar-map.component';
 import { RadarPlayerMarker } from '../../../../radar-map/domain/models/radar-player-marker';
@@ -7,6 +7,8 @@ import { PanoramaLocation } from '../../../../radar-map/domain/models/panorama-l
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
 import { Player } from '../../../domain/models/player';
 import { buildAvatarUrl } from '../../../../../shared/domain/avatar';
+import { GamePhase } from '../../../domain/models/game-phase';
+import { TurnScoreSnapshot } from '../../../domain/models/last-turn-summary';
 
 @Component({
   selector: 'app-game-hud',
@@ -17,7 +19,18 @@ import { buildAvatarUrl } from '../../../../../shared/domain/avatar';
 export class GameHudComponent {
   @Output() readonly mapLocationSelected = new EventEmitter<PanoramaLocation>();
 
+  readonly showMyHidingSpot = signal(false);
   readonly isRankingExpanded = signal(true);
+  readonly visibleHidingSpot = computed(() => {
+    if (
+      this.gameRoom.phase() !== 'SEEKING' ||
+      this.gameRoom.localRole() !== 'HIDER' ||
+      !this.showMyHidingSpot()
+    ) {
+      return null;
+    }
+    return this.gameRoom.roomState()?.hidingSpot ?? null;
+  });
   readonly podiumPlayers = computed(() => this.gameRoom.rankedPlayers().slice(0, 3));
   readonly turnSummaryPlayers = computed(() =>
     [...this.gameRoom.players()].sort(
@@ -27,9 +40,126 @@ export class GameHudComponent {
         first.nickname.localeCompare(second.nickname)
     )
   );
+  readonly showTurnResults = computed(() => {
+    const phase = this.gameRoom.phase();
+    const hasPreviousSummary =
+      this.gameRoom.roomState()?.lastTurnSummary !== null &&
+      this.gameRoom.roomState()?.lastTurnSummary !== undefined;
+    return (
+      phase === 'TURN_SUMMARY' ||
+      phase === 'FINISHED' ||
+      (phase === 'HIDING' &&
+        this.gameRoom.localRole() === 'SEEKER' &&
+        hasPreviousSummary)
+    );
+  });
+  readonly isWaitingForNextHider = computed(() => {
+    const summary = this.gameRoom.roomState()?.lastTurnSummary;
+    return (
+      this.gameRoom.phase() === 'HIDING' &&
+      this.gameRoom.localRole() === 'SEEKER' &&
+      summary !== null &&
+      summary !== undefined
+    );
+  });
+  readonly summaryMapPhase = computed<GamePhase>(() =>
+    this.isWaitingForNextHider() ? 'TURN_SUMMARY' : this.gameRoom.phase()
+  );
+  readonly summaryTurnScores = computed(() => {
+    const scores = this.gameRoom.roomState()?.lastTurnSummary?.turnScores ?? [];
+    return [...scores].sort(
+      (first, second) =>
+        second.roundScore - first.roundScore ||
+        second.totalScore - first.totalScore ||
+        first.nickname.localeCompare(second.nickname)
+    );
+  });
+  readonly summaryRadarPlayers = computed<RadarPlayerMarker[]>(() => {
+    const summary = this.gameRoom.roomState()?.lastTurnSummary;
+    if (!summary) {
+      return [];
+    }
+
+    const hiderPosition = summary.hiderPosition ?? this.radarCenter();
+    return summary.turnScores.flatMap<RadarPlayerMarker>((player) => {
+      if (!player.role) {
+        return [];
+      }
+      if (player.role === 'HIDER') {
+        return [{
+          id: player.id,
+          nickname: player.nickname,
+          avatarStyle: player.avatarStyle,
+          avatarSeed: player.avatarSeed,
+          role: player.role,
+          position: hiderPosition,
+          closestPosition: player.closestPosition,
+          closestDistanceMeters: player.closestDistanceMeters
+        }];
+      }
+      if (!player.closestPosition) {
+        return [];
+      }
+      return [{
+        id: player.id,
+        nickname: player.nickname,
+        avatarStyle: player.avatarStyle,
+        avatarSeed: player.avatarSeed,
+        role: player.role,
+        position: player.closestPosition,
+        closestPosition: player.closestPosition,
+        closestDistanceMeters: player.closestDistanceMeters
+      }];
+    });
+  });
+  readonly summaryHiderPosition = computed(() => {
+    const state = this.gameRoom.roomState();
+    return state?.lastTurnSummary?.hiderPosition ?? state?.hidingSpot ?? null;
+  });
+  readonly summaryMapCenter = computed(() => {
+    const position = this.summaryHiderPosition();
+    return position
+      ? { lat: position.lat, lng: position.lng }
+      : this.radarCenter();
+  });
+  readonly summaryWinnerRole = computed(
+    () =>
+      this.gameRoom.roomState()?.lastTurnSummary?.turnWinner?.role ??
+      this.gameRoom.roomState()?.winnerRole ??
+      null
+  );
+  readonly summaryHighlightedPath = computed(
+    () =>
+      this.gameRoom.roomState()?.lastTurnSummary?.highlightedSeekerPath ??
+      this.gameRoom.roomState()?.highlightedSeekerPath ??
+      null
+  );
+  readonly summaryWinnerMessage = computed(() => {
+    const winner = this.gameRoom.roomState()?.lastTurnSummary?.turnWinner;
+    if (!winner) {
+      return 'Turno completado.';
+    }
+    return winner.role === 'SEEKER'
+      ? `${winner.nickname} encontró el escondite.`
+      : `${winner.nickname} logró permanecer oculto.`;
+  });
   readonly currentHiderName = computed(() => {
     const hiderId = this.gameRoom.roomState()?.hiderId;
     return this.gameRoom.players().find((player) => player.id === hiderId)?.nickname ?? '—';
+  });
+  readonly currentHiderAvatarUrl = computed(() => {
+    const hiderId = this.gameRoom.roomState()?.hiderId;
+    const hider = this.gameRoom.players().find((player) => player.id === hiderId);
+    return hider ? this.avatarUrl(hider) : undefined;
+  });
+  readonly highlightedPathLabel = computed(() => {
+    const path = this.summaryHighlightedPath();
+    if (!path) {
+      return null;
+    }
+    return path.reason === 'CAPTURE'
+      ? `Ruta de captura de ${path.nickname}`
+      : `Mejor aproximación: ${path.nickname} (a ${Math.round(path.closestDistanceMeters ?? 0)} m)`;
   });
   readonly turnProgress = computed(() => {
     const state = this.gameRoom.roomState();
@@ -96,20 +226,17 @@ export class GameHudComponent {
     }
   });
 
-  readonly winnerMessage = computed(() => {
-    const state = this.gameRoom.roomState();
-    if (!state?.winnerRole) {
-      return 'Turno completado.';
-    }
-    const winner = this.gameRoom.players().find((player) => player.id === state.winnerId);
-    return state.winnerRole === 'SEEKER'
-      ? `${winner?.nickname ?? 'El buscador'} encontró el escondite.`
-      : `${winner?.nickname ?? 'El escondido'} logró permanecer oculto.`;
-  });
+  constructor(readonly gameRoom: GameRoomFacade) {
+    effect(() => {
+      if (this.gameRoom.phase() !== 'SEEKING' || this.gameRoom.localRole() !== 'HIDER') {
+        this.showMyHidingSpot.set(false);
+      }
+    });
+  }
 
-  constructor(readonly gameRoom: GameRoomFacade) {}
-
-  avatarUrl(player: Player): string {
+  avatarUrl(
+    player: Pick<Player, 'avatarStyle' | 'avatarSeed' | 'nickname'> | TurnScoreSnapshot
+  ): string {
     return buildAvatarUrl(player.avatarStyle, player.avatarSeed || player.nickname);
   }
 
@@ -117,8 +244,16 @@ export class GameHudComponent {
     this.mapLocationSelected.emit(position);
   }
 
+  onCaptureRequested(): void {
+    this.gameRoom.attemptCaptureHider();
+  }
+
   toggleRankingPanel(): void {
     this.isRankingExpanded.update((expanded) => !expanded);
+  }
+
+  toggleMyHidingSpot(): void {
+    this.showMyHidingSpot.update((visible) => !visible);
   }
 
   formatTime(totalSeconds: number): string {

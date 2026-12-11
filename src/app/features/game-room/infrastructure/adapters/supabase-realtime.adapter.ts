@@ -3,7 +3,10 @@ import { createClient, type RealtimeChannel, type SupabaseClient } from '@supaba
 import { SUPABASE_CONFIG, SupabaseConfig } from '../../../../core/config/supabase-config';
 import { GamePhase } from '../../domain/models/game-phase';
 import { GameSettings, SEARCH_RADIUS_OPTIONS } from '../../domain/models/game-settings';
+import { GeoPoint } from '../../domain/models/geo-point';
 import { GeoPosition } from '../../domain/models/geo-position';
+import { HighlightedSeekerPath } from '../../domain/models/highlighted-seeker-path';
+import { LastTurnSummary, TurnScoreSnapshot } from '../../domain/models/last-turn-summary';
 import { Player } from '../../domain/models/player';
 import { PlayerRole } from '../../domain/models/player-role';
 import {
@@ -43,6 +46,9 @@ function isPlayer(value: unknown): value is Player {
     (role === null || PLAYER_ROLES.some((candidate) => candidate === role)) &&
     (value['position'] === null || isGeoPosition(value['position'])) &&
     (value['closestPosition'] === null || isGeoPosition(value['closestPosition'])) &&
+    Array.isArray(value['pathHistory']) &&
+    value['pathHistory'].length <= 150 &&
+    value['pathHistory'].every(isGeoPoint) &&
     (value['closestDistanceMeters'] === null ||
       typeof value['closestDistanceMeters'] === 'number') &&
     typeof value['roundScore'] === 'number' &&
@@ -63,6 +69,76 @@ function isGeoPosition(value: unknown): value is GeoPosition {
     isRecord(value) &&
     typeof value['lat'] === 'number' &&
     typeof value['lng'] === 'number'
+  );
+}
+
+function isGeoPoint(value: unknown): value is GeoPoint {
+  return (
+    isRecord(value) &&
+    typeof value['lat'] === 'number' &&
+    Number.isFinite(value['lat']) &&
+    value['lat'] >= -90 &&
+    value['lat'] <= 90 &&
+    typeof value['lng'] === 'number' &&
+    Number.isFinite(value['lng']) &&
+    value['lng'] >= -180 &&
+    value['lng'] <= 180
+  );
+}
+
+function isHighlightedSeekerPath(value: unknown): value is HighlightedSeekerPath {
+  return (
+    isRecord(value) &&
+    typeof value['playerId'] === 'string' &&
+    typeof value['nickname'] === 'string' &&
+    isAvatarStyle(value['avatarStyle']) &&
+    typeof value['avatarSeed'] === 'string' &&
+    Array.isArray(value['points']) &&
+    value['points'].length <= 150 &&
+    value['points'].every(isGeoPoint) &&
+    (value['closestDistanceMeters'] === null ||
+      (typeof value['closestDistanceMeters'] === 'number' &&
+        Number.isFinite(value['closestDistanceMeters']) &&
+        value['closestDistanceMeters'] >= 0)) &&
+    (value['reason'] === 'CAPTURE' || value['reason'] === 'CLOSEST_APPROACH')
+  );
+}
+
+function isTurnScoreSnapshot(value: unknown): value is TurnScoreSnapshot {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['nickname'] === 'string' &&
+    isAvatarStyle(value['avatarStyle']) &&
+    typeof value['avatarSeed'] === 'string' &&
+    (value['role'] === null ||
+      PLAYER_ROLES.some((role) => role === value['role'])) &&
+    typeof value['roundScore'] === 'number' &&
+    Number.isFinite(value['roundScore']) &&
+    value['roundScore'] >= 0 &&
+    typeof value['totalScore'] === 'number' &&
+    Number.isFinite(value['totalScore']) &&
+    value['totalScore'] >= 0 &&
+    (value['closestPosition'] === null || isGeoPosition(value['closestPosition'])) &&
+    (value['closestDistanceMeters'] === null ||
+      (typeof value['closestDistanceMeters'] === 'number' &&
+        Number.isFinite(value['closestDistanceMeters']) &&
+        value['closestDistanceMeters'] >= 0))
+  );
+}
+
+function isLastTurnSummary(value: unknown): value is LastTurnSummary {
+  return (
+    isRecord(value) &&
+    Number.isInteger(value['turnNumber']) &&
+    Number(value['turnNumber']) > 0 &&
+    (value['previousHider'] === null || isTurnScoreSnapshot(value['previousHider'])) &&
+    (value['turnWinner'] === null || isTurnScoreSnapshot(value['turnWinner'])) &&
+    (value['highlightedSeekerPath'] === null ||
+      isHighlightedSeekerPath(value['highlightedSeekerPath'])) &&
+    Array.isArray(value['turnScores']) &&
+    value['turnScores'].every(isTurnScoreSnapshot) &&
+    (value['hiderPosition'] === null || isGeoPosition(value['hiderPosition']))
   );
 }
 
@@ -114,6 +190,9 @@ function isRoomState(value: unknown): value is RoomState {
     (value['winnerId'] === null || typeof value['winnerId'] === 'string') &&
     (value['winnerRole'] === null ||
       PLAYER_ROLES.some((role) => role === value['winnerRole'])) &&
+    (value['highlightedSeekerPath'] === null ||
+      isHighlightedSeekerPath(value['highlightedSeekerPath'])) &&
+    (value['lastTurnSummary'] === null || isLastTurnSummary(value['lastTurnSummary'])) &&
     (value['phaseEndsAt'] === null || typeof value['phaseEndsAt'] === 'number') &&
     typeof value['updatedAt'] === 'number'
   );
@@ -127,15 +206,26 @@ function isPlayerMove(value: unknown): value is PlayerMove {
     (value['closestPosition'] === null || isGeoPosition(value['closestPosition'])) &&
     (value['closestDistanceMeters'] === null ||
       typeof value['closestDistanceMeters'] === 'number') &&
+    (value['spottedHiderPosition'] === undefined ||
+      value['spottedHiderPosition'] === null ||
+      isGeoPosition(value['spottedHiderPosition'])) &&
     (value['distanceMeters'] === undefined ||
       value['distanceMeters'] === null ||
       typeof value['distanceMeters'] === 'number') &&
     (value['proximity'] === undefined ||
       value['proximity'] === null ||
-      ['CONGELADO', 'FRIO', 'TIBIO', 'CALIENTE', 'ENCONTRADO'].includes(
+      ['CONGELADO', 'FRIO', 'TIBIO', 'CALIENTE', 'AVISTADO'].includes(
         String(value['proximity'])
       )) &&
     (value['authoritative'] === undefined || typeof value['authoritative'] === 'boolean')
+  );
+}
+
+function isCaptureAttempt(value: unknown): value is { playerId: string; position: GeoPosition } {
+  return (
+    isRecord(value) &&
+    typeof value['playerId'] === 'string' &&
+    isGeoPosition(value['position'])
   );
 }
 
@@ -242,6 +332,16 @@ export class SupabaseRealtimeAdapter implements RealtimeRoomPort {
       }
     });
 
+    channel.on('broadcast', { event: 'capture_attempt' }, ({ payload }) => {
+      if (isCaptureAttempt(payload)) {
+        this.emit({
+          type: 'capture-attempt',
+          playerId: payload.playerId,
+          position: payload.position
+        });
+      }
+    });
+
     const subscribed = new Promise<void>((resolve, reject) => {
       channel.subscribe((status, error) => {
         if (status === 'SUBSCRIBED') {
@@ -328,6 +428,17 @@ export class SupabaseRealtimeAdapter implements RealtimeRoomPort {
       this.moveTimer = undefined;
       void this.flushPlayerMove();
     }, delay);
+  }
+
+  async broadcastCaptureAttempt(playerId: string, position: GeoPosition): Promise<void> {
+    const result = await this.requireChannel().send({
+      type: 'broadcast',
+      event: 'capture_attempt',
+      payload: { playerId, position }
+    });
+    if (result !== 'ok') {
+      throw new Error(`No se pudo enviar el intento de captura (${result}).`);
+    }
   }
 
   async updatePlayerPresence(player: Player): Promise<void> {

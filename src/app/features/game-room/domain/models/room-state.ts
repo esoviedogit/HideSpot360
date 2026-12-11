@@ -4,6 +4,8 @@ import { GeoPosition } from './geo-position';
 import { Player } from './player';
 import { PlayerRole } from './player-role';
 import { SearchZone } from './search-zone';
+import { HighlightedSeekerPath } from './highlighted-seeker-path';
+import { LastTurnSummary } from './last-turn-summary';
 
 export interface RoomState {
   roomCode: string;
@@ -17,6 +19,8 @@ export interface RoomState {
   hiderId: string | null;
   winnerId: string | null;
   winnerRole: PlayerRole | null;
+  highlightedSeekerPath: HighlightedSeekerPath | null;
+  lastTurnSummary: LastTurnSummary | null;
   phaseEndsAt: number | null;
   updatedAt: number;
 }

@@ -23,6 +23,7 @@ import { calculateDistanceMeters } from '../../../../shared/domain/services/geos
 import { RadarMapFacade } from '../../application/radar-map.facade';
 import { PANORAMA_SEARCH_PORT } from '../../application/radar-map.tokens';
 import { ClosestApproach } from '../../domain/models/closest-approach';
+import { HighlightedSeekerPath } from '../../../game-room/domain/models/highlighted-seeker-path';
 import { PanoramaLocation } from '../../domain/models/panorama-location';
 import { RadarPlayerMarker } from '../../domain/models/radar-player-marker';
 import { RadarMapPort } from '../../domain/ports/radar-map.port';
@@ -71,8 +72,12 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   @Input() hidingSpot: GeoPosition | null = null;
   @Input() winnerRole: PlayerRole | null = null;
   @Input() canNavigate = false;
+  @Input() spottedHiderPosition: GeoPosition | null = null;
+  @Input() hiderAvatarUrl?: string;
+  @Input() highlightedSeekerPath: HighlightedSeekerPath | null = null;
 
   @Output() locationSelected = new EventEmitter<PanoramaLocation>();
+  @Output() captureRequested = new EventEmitter<void>();
 
   readonly expanded = signal(false);
   readonly isSearching = signal(false);
@@ -171,7 +176,8 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.map.initialize(
         container,
         this.center,
-        (position) => void this.onLocationClicked(position)
+        (position) => void this.onLocationClicked(position),
+        () => this.captureRequested.emit()
       );
       if (typeof ResizeObserver !== 'undefined') {
         this.resizeObserver = new ResizeObserver(() => this.map?.updateSize());
@@ -223,14 +229,31 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
           }];
         })
       : [];
-    this.map.setPlayers(finished ? [] : this.players);
     const hider = finished ? this.players.find((player) => player.role === 'HIDER') : undefined;
-    this.map.setHidingSpot(
-      finished ? this.hidingSpot : null,
-      this.winnerRole === 'HIDER' ? 'green' : 'red',
-      hider ? buildAvatarUrl(hider.avatarStyle, hider.avatarSeed || hider.nickname) : undefined
+    const showHidingSpot =
+      finished ||
+      (this.phase === 'SEEKING' && this.role === 'HIDER' && this.hidingSpot !== null);
+    this.map.setSpottedHider(
+      this.phase === 'SEEKING' && this.role === 'SEEKER'
+        ? this.spottedHiderPosition
+        : null,
+      this.hiderAvatarUrl
     );
+    this.map.setHidingSpot(
+      showHidingSpot ? this.hidingSpot : null,
+      this.winnerRole === 'HIDER' || (this.phase === 'SEEKING' && this.role === 'HIDER')
+        ? 'green'
+        : 'red',
+      hider
+        ? buildAvatarUrl(hider.avatarStyle, hider.avatarSeed || hider.nickname)
+        : this.hiderAvatarUrl
+    );
+    this.map.setPlayers(finished ? [] : this.players);
     this.map.setClosestApproaches(approaches, finished ? this.hidingSpot : null);
+    this.map.setHighlightedSeekerPath(
+      finished ? this.highlightedSeekerPath : null,
+      finished ? this.hidingSpot : null
+    );
   }
 
   private async onLocationClicked(position: GeoPosition): Promise<void> {

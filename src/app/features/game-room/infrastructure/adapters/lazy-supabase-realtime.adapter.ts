@@ -42,6 +42,13 @@ export class LazySupabaseRealtimeAdapter implements RealtimeRoomPort {
     );
   }
 
+  async broadcastCaptureAttempt(
+    playerId: string,
+    position: PlayerMove['position']
+  ): Promise<void> {
+    await (await this.getAdapter()).broadcastCaptureAttempt(playerId, position);
+  }
+
   async updatePlayerPresence(player: Player): Promise<void> {
     await (await this.getAdapter()).updatePlayerPresence(player);
   }

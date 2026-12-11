@@ -8,8 +8,12 @@
     [center]="radarCenter()"
     [activeSearchZone]="gameRoom.roomState()?.activeSearchZone ?? null"
     [players]="radarPlayers()"
+    [hidingSpot]="visibleHidingSpot()"
+    [spottedHiderPosition]="gameRoom.spottedHiderPosition()"
+    [hiderAvatarUrl]="currentHiderAvatarUrl()"
     [canNavigate]="canNavigateMap()"
     (locationSelected)="onMapLocationSelected($event)"
+    (captureRequested)="onCaptureRequested()"
   />
   <section class="game-hud" aria-label="Estado de la partida">
     <div class="hud-topbar">
@@ -30,6 +34,18 @@
       </div>
     </div>
 
+    @if (gameRoom.localRole() === 'HIDER' && gameRoom.phase() === 'SEEKING') {
+      <button
+        class="role-badge seeker"
+        style="pointer-events: auto"
+        type="button"
+        [attr.aria-pressed]="showMyHidingSpot()"
+        (click)="toggleMyHidingSpot()"
+      >
+        {{ showMyHidingSpot() ? '🙈 Ocultar mi escondite' : '👁️ Ver mi escondite' }}
+      </button>
+    }
+
     @if (gameRoom.phase() === 'HIDING') {
       <p class="game-hud-turn-banner" [class.hider-banner]="gameRoom.localRole() === 'HIDER'">
         {{ hidingBanner() }}
@@ -42,7 +58,7 @@
         [class.frio]="gameRoom.proximity() === 'FRIO'"
         [class.tibio]="gameRoom.proximity() === 'TIBIO'"
         [class.caliente]="gameRoom.proximity() === 'CALIENTE'"
-        [class.encontrado]="gameRoom.proximity() === 'ENCONTRADO'"
+        [class.avistado]="gameRoom.proximity() === 'AVISTADO'"
       >
         <div class="proximity-indicator">
           <span></span><span></span><span></span>
@@ -58,6 +74,11 @@
           </small>
         </div>
       </div>
+      @if (gameRoom.canAttemptCapture()) {
+        <button class="capture-button" type="button" (click)="gameRoom.attemptCaptureHider()">
+          🎯 ¡LO VI! Capturar ahora
+        </button>
+      }
     }
 
     @if (gameRoom.localRole() === 'HIDER' && gameRoom.phase() === 'HIDING') {
@@ -142,33 +163,52 @@
 }
 
 @if (
-  (gameRoom.phase() === 'TURN_SUMMARY' || gameRoom.phase() === 'FINISHED') &&
+  showTurnResults() &&
   gameRoom.roomState()
 ) {
   <div class="modal-backdrop game-hud-results">
     <section class="result-modal" role="dialog" aria-modal="true" aria-labelledby="result-title">
       <div class="trophy">✦</div>
       <p class="eyebrow">
-        {{ gameRoom.phase() === 'FINISHED' ? 'RONDA COMPLETA' : 'RESUMEN DEL TURNO' }}
+        {{
+          isWaitingForNextHider()
+            ? 'RESUMEN DEL TURNO ANTERIOR'
+            : gameRoom.phase() === 'FINISHED'
+              ? 'RONDA COMPLETA'
+              : 'RESUMEN DEL TURNO'
+        }}
       </p>
-      <h2 id="result-title">{{ winnerMessage() }}</h2>
+      @if (isWaitingForNextHider()) {
+        <p class="result-subtitle">⏳ {{ currentHiderName() }} se está escondiendo...</p>
+        <div class="countdown" [class.urgent]="gameRoom.secondsRemaining() <= 10">
+          <span class="timer-icon">◷</span>
+          {{ formatTime(gameRoom.secondsRemaining()) }}
+        </div>
+      }
+      <h2 id="result-title">{{ summaryWinnerMessage() }}</h2>
       <p class="result-subtitle">
-        Turno {{ (gameRoom.roomState()?.currentTurnIndex ?? 0) + 1 }}
+        Turno {{ gameRoom.roomState()?.lastTurnSummary?.turnNumber ?? (gameRoom.roomState()?.currentTurnIndex ?? 0) + 1 }}
         de {{ gameRoom.roomState()?.turnQueue?.length ?? 0 }}
-        · Se escondió {{ currentHiderName() }}
+        · Se escondió {{ gameRoom.roomState()?.lastTurnSummary?.previousHider?.nickname ?? currentHiderName() }}
       </p>
       <div class="result-layout">
         <div class="result-map">
           <app-radar-map
-            [phase]="gameRoom.phase()"
+            [phase]="summaryMapPhase()"
             [role]="gameRoom.localRole()"
-            [center]="radarCenter()"
-            [activeSearchZone]="gameRoom.roomState()?.activeSearchZone ?? null"
-            [players]="radarPlayers()"
-            [hidingSpot]="gameRoom.roomState()?.hidingSpot ?? null"
-            [winnerRole]="gameRoom.roomState()?.winnerRole ?? null"
+            [center]="summaryMapCenter()"
+            [activeSearchZone]="null"
+            [players]="summaryRadarPlayers()"
+            [hidingSpot]="summaryHiderPosition()"
+            [winnerRole]="summaryWinnerRole()"
+            [highlightedSeekerPath]="summaryHighlightedPath()"
             [canNavigate]="false"
           />
+          @if (
+            summaryHighlightedPath()
+          ) {
+            <p class="result-subtitle">{{ highlightedPathLabel() }}</p>
+          }
         </div>
         @if (gameRoom.phase() === 'FINISHED') {
           <section class="scoreboard" aria-label="Clasificación final de la ronda">
@@ -207,7 +247,7 @@
           <section class="scoreboard" aria-label="Puntajes del turno">
             <h3>Puntos de este turno</h3>
             <ol class="leaderboard">
-              @for (player of turnSummaryPlayers(); track player.id; let index = $index) {
+              @for (player of summaryTurnScores(); track player.id; let index = $index) {
                 <li>
                   <span class="leaderboard-rank">{{ index + 1 }}</span>
                   <img [src]="avatarUrl(player)" [alt]="'Avatar de ' + player.nickname" />
@@ -235,7 +275,7 @@
             Saltar espera
           </button>
         }
-      } @else if (gameRoom.isHost()) {
+      } @else if (gameRoom.phase() === 'FINISHED' && gameRoom.isHost()) {
         <button class="return-button" type="button" (click)="gameRoom.resetToLobby()">
           Nueva ronda
         </button>
@@ -246,7 +286,7 @@
         >
           Nueva ronda y reiniciar marcadores
         </button>
-      } @else {
+      } @else if (gameRoom.phase() === 'FINISHED') {
         <button class="return-button secondary" type="button" (click)="gameRoom.leaveRoom()">
           Salir de la sala
         </button>

@@ -7,7 +7,9 @@ export type ProximityLevel =
   | 'FRIO'
   | 'TIBIO'
   | 'CALIENTE'
-  | 'ENCONTRADO';
+  | 'AVISTADO';
+
+export const SIGHTING_RADIUS_METERS = 35;
 
 export interface ProximityResult {
   distanceMeters: number;
@@ -17,8 +19,8 @@ export interface ProximityResult {
 export { calculateDistanceMeters };
 
 export function getProximityLevel(distanceMeters: number): ProximityLevel {
-  if (distanceMeters <= 20) {
-    return 'ENCONTRADO';
+  if (distanceMeters <= SIGHTING_RADIUS_METERS) {
+    return 'AVISTADO';
   }
   if (distanceMeters <= 50) {
     return 'CALIENTE';

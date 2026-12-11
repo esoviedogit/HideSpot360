@@ -13,8 +13,8 @@ describe('HaversineDistanceService', () => {
   });
 
   it('maps distance thresholds to the game proximity levels', () => {
-    expect(getProximityLevel(20)).toBe('ENCONTRADO');
-    expect(getProximityLevel(21)).toBe('CALIENTE');
+    expect(getProximityLevel(35)).toBe('AVISTADO');
+    expect(getProximityLevel(36)).toBe('CALIENTE');
     expect(getProximityLevel(51)).toBe('TIBIO');
     expect(getProximityLevel(151)).toBe('FRIO');
     expect(getProximityLevel(501)).toBe('CONGELADO');

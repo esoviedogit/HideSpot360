@@ -149,12 +149,13 @@ h2 {
   background: #ff8c65;
 }
 
-.encontrado .proximity-copy strong {
+.avistado .proximity-copy strong {
   color: #7df2bd;
 }
 
 .hide-button,
-.return-button {
+.return-button,
+.capture-button {
   position: relative;
   z-index: 62;
   pointer-events: auto;
@@ -169,6 +170,15 @@ h2 {
   font: inherit;
   font-size: 12px;
   font-weight: 900;
+}
+
+.capture-button {
+  border: 2px solid rgba(255, 226, 130, 0.9);
+  color: #271407;
+  background: linear-gradient(135deg, #ffd166, #ff8a5b);
+  box-shadow: 0 0 0 0 rgba(255, 164, 72, 0.64), 0 12px 34px rgba(255, 116, 67, 0.38);
+  font-weight: 1000;
+  animation: capture-pulse 1.15s ease-out infinite;
 }
 
 .hud-error {
@@ -242,6 +252,12 @@ h2 {
 @keyframes pulse {
   to {
     opacity: 0.58;
+  }
+}
+
+@keyframes capture-pulse {
+  70% {
+    box-shadow: 0 0 0 13px rgba(255, 164, 72, 0), 0 12px 34px rgba(255, 116, 67, 0.38);
   }
 }
 

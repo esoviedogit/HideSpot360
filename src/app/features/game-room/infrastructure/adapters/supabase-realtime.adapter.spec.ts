@@ -31,6 +31,7 @@ describe('sanitizeRoomStateForBroadcast', () => {
         position: hiddenPosition,
         closestPosition: hiddenPosition,
         closestDistanceMeters: 0,
+        pathHistory: [],
         roundScore: 0,
         totalScore: 0
       },
@@ -44,6 +45,7 @@ describe('sanitizeRoomStateForBroadcast', () => {
         position: null,
         closestPosition: null,
         closestDistanceMeters: null,
+        pathHistory: [],
         roundScore: 0,
         totalScore: 0
       }
@@ -52,6 +54,8 @@ describe('sanitizeRoomStateForBroadcast', () => {
     hiderId: 'hider',
     winnerId: null,
     winnerRole: null,
+    highlightedSeekerPath: null,
+    lastTurnSummary: null,
     phaseEndsAt: Date.now() + 60_000,
     updatedAt: Date.now()
   };
@@ -78,13 +82,24 @@ describe('sanitizeRoomStateForBroadcast', () => {
   });
 
   it('reveals the hider location for a turn summary before the next turn', () => {
+    const highlightedSeekerPath = {
+      playerId: 'seeker',
+      nickname: 'Searching',
+      avatarStyle: 'bottts' as const,
+      avatarSeed: 'Searching',
+      points: [{ lat: 7.894, lng: -72.5077 }, { lat: 7.8941, lng: -72.5076 }],
+      closestDistanceMeters: 12,
+      reason: 'CAPTURE' as const
+    };
     const summaryState = {
       ...state,
-      phase: 'TURN_SUMMARY' as const
+      phase: 'TURN_SUMMARY' as const,
+      highlightedSeekerPath
     };
 
     const sharedState = sanitizeRoomStateForBroadcast(summaryState);
     expect(sharedState.hidingSpot).toEqual(hiddenPosition);
     expect(sharedState.players[0].position).toEqual(hiddenPosition);
+    expect(sharedState.highlightedSeekerPath).toEqual(highlightedSeekerPath);
   });
 });

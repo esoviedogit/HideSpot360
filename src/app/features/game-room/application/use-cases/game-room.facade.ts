@@ -6,6 +6,12 @@ import {
 } from '../../domain/models/game-settings';
 import type { GamePhase } from '../../domain/models/game-phase';
 import type { GeoPosition } from '../../domain/models/geo-position';
+import type { GeoPoint } from '../../domain/models/geo-point';
+import type { HighlightedSeekerPath } from '../../domain/models/highlighted-seeker-path';
+import type {
+  LastTurnSummary,
+  TurnScoreSnapshot
+} from '../../domain/models/last-turn-summary';
 import type { Player } from '../../domain/models/player';
 import type {
   PlayerMove,
@@ -14,7 +20,8 @@ import type {
 } from '../../domain/ports/realtime-room.port';
 import {
   HaversineDistanceService,
-  ProximityLevel
+  ProximityLevel,
+  SIGHTING_RADIUS_METERS
 } from '../../domain/services/haversine-distance.service';
 import { ScoreCalculatorService } from '../../domain/services/score-calculator.service';
 import { SearchZoneService } from '../../domain/services/search-zone.service';
@@ -23,7 +30,9 @@ import { RoomState } from '../../domain/models/room-state';
 import { DEFAULT_AVATAR_STYLE, AvatarStyle } from '../../../../shared/domain/avatar';
 
 const ROOM_CODE_CHARACTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const TURN_SUMMARY_DURATION_SECONDS = 6;
+const TURN_SUMMARY_DURATION_SECONDS = 5;
+const MIN_PATH_POINT_DISTANCE_METERS = 5;
+const MAX_PATH_POINTS_PER_TURN = 150;
 
 function mergePlayers(...sources: Player[][]): Player[] {
   const players = new Map<string, Player>();
@@ -67,6 +76,18 @@ export class GameRoomFacade {
   readonly secondsRemaining = signal(0);
   readonly distanceMeters = signal<number | null>(null);
   readonly proximity = signal<ProximityLevel | null>(null);
+  readonly spottedHiderPosition = signal<GeoPosition | null>(null);
+  readonly canAttemptCapture = computed(() => {
+    const distance = this.distanceMeters();
+    return (
+      this.phase() === 'SEEKING' &&
+      this.localRole() === 'SEEKER' &&
+      this.roomState()?.winnerId === null &&
+      distance !== null &&
+      distance <= SIGHTING_RADIUS_METERS &&
+      this.spottedHiderPosition() !== null
+    );
+  });
   readonly error = signal<string | null>(null);
   readonly isBusy = signal(false);
 
@@ -244,6 +265,7 @@ export class GameRoomFacade {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0
     }));
     this.error.set(null);
@@ -258,6 +280,8 @@ export class GameRoomFacade {
       hiderId,
       winnerId: null,
       winnerRole: null,
+      highlightedSeekerPath: null,
+      lastTurnSummary: null,
       phaseEndsAt: Date.now() + state.settings.hideSeconds * 1000,
       updatedAt: Date.now()
     }, true);
@@ -292,6 +316,7 @@ export class GameRoomFacade {
       phase: 'SEEKING',
       activeSearchZone,
       hidingSpot: position,
+      lastTurnSummary: null,
       phaseEndsAt: Date.now() + state.settings.seekSeconds * 1000,
       players: state.players.map((roomPlayer) =>
         roomPlayer.id === player.id ? { ...roomPlayer, position } : roomPlayer
@@ -315,12 +340,16 @@ export class GameRoomFacade {
       return;
     }
 
+    this.spottedHiderPosition.set(null);
     let closestPosition = player.closestPosition;
     let closestDistanceMeters = player.closestDistanceMeters;
     if (state.hidingSpot) {
       const result = this.distanceService.measure(nextPosition, state.hidingSpot);
       this.distanceMeters.set(Math.round(result.distanceMeters));
       this.proximity.set(result.level);
+      if (result.distanceMeters <= SIGHTING_RADIUS_METERS) {
+        this.spottedHiderPosition.set(state.hidingSpot);
+      }
       if (closestDistanceMeters === null || result.distanceMeters < closestDistanceMeters) {
         closestDistanceMeters = result.distanceMeters;
         closestPosition = nextPosition;
@@ -331,7 +360,8 @@ export class GameRoomFacade {
       ...player,
       position: nextPosition,
       closestPosition,
-      closestDistanceMeters
+      closestDistanceMeters,
+      pathHistory: this.appendPathPoint(player.pathHistory, nextPosition)
     };
     const players = mergePlayers(state.players, [updatedPlayer]);
     this.localPlayer.set(updatedPlayer);
@@ -346,9 +376,27 @@ export class GameRoomFacade {
       closestDistanceMeters
     });
 
-    if (this.proximity() === 'ENCONTRADO') {
-      this.finishTurn(movedState, player.id, 'SEEKER');
+  }
+
+  attemptCaptureHider(): void {
+    const state = this.roomState();
+    const player = this.localPlayer();
+    const position = this.currentPosition();
+    if (
+      !state ||
+      !player ||
+      !position ||
+      !this.canAttemptCapture() ||
+      state.phase !== 'SEEKING' ||
+      state.winnerId !== null
+    ) {
+      return;
     }
+
+    this.error.set(null);
+    void this.realtimeRoom
+      .broadcastCaptureAttempt(player.id, position)
+      .catch((error: unknown) => this.error.set(this.errorMessage(error)));
   }
 
   resetToLobby(resetScores = false): void {
@@ -369,6 +417,7 @@ export class GameRoomFacade {
         position: null,
         closestPosition: null,
         closestDistanceMeters: null,
+        pathHistory: [],
         roundScore: 0,
         totalScore: resetScores ? 0 : player.totalScore
       })),
@@ -379,6 +428,8 @@ export class GameRoomFacade {
       hiderId: null,
       winnerId: null,
       winnerRole: null,
+      highlightedSeekerPath: null,
+      lastTurnSummary: null,
       phaseEndsAt: null,
       updatedAt: Date.now()
     }, true);
@@ -399,32 +450,7 @@ export class GameRoomFacade {
       return;
     }
 
-    const currentTurnIndex = state.currentTurnIndex + 1;
-    const hiderId = state.turnQueue[currentTurnIndex];
-    this.autoConfirmAttempted = false;
-    this.currentPosition.set(null);
-    this.distanceMeters.set(null);
-    this.proximity.set(null);
-    void this.publishState({
-      ...state,
-      phase: 'HIDING',
-      players: state.players.map((player) => ({
-        ...player,
-        role: player.id === hiderId ? 'HIDER' : 'SEEKER',
-        position: null,
-        closestPosition: null,
-        closestDistanceMeters: null,
-        roundScore: 0
-      })),
-      currentTurnIndex,
-      activeSearchZone: null,
-      hidingSpot: null,
-      hiderId,
-      winnerId: null,
-      winnerRole: null,
-      phaseEndsAt: Date.now() + state.settings.hideSeconds * 1000,
-      updatedAt: Date.now()
-    }, true);
+    this.advanceToNextHider(state, state.lastTurnSummary);
   }
 
   resetScores(): void {
@@ -519,6 +545,11 @@ export class GameRoomFacade {
       return;
     }
 
+    if (event.type === 'capture-attempt') {
+      this.receiveCaptureAttempt(event.playerId, event.position);
+      return;
+    }
+
     this.receiveGameState(event.state);
   }
 
@@ -571,6 +602,9 @@ export class GameRoomFacade {
         });
       }
     }
+    if (state.phase !== 'SEEKING' || updatedLocalPlayer?.role !== 'SEEKER') {
+      this.spottedHiderPosition.set(null);
+    }
     this.error.set(null);
     this.refreshTimer();
   }
@@ -598,6 +632,7 @@ export class GameRoomFacade {
     const updatedPlayer: Player = {
       ...existing,
       position: move.position,
+      pathHistory: this.appendPathPoint(existing.pathHistory, move.position),
       closestDistanceMeters: moveIsCloser
         ? closestDistance
         : existing.closestDistanceMeters,
@@ -615,12 +650,13 @@ export class GameRoomFacade {
         closestDistanceMeters: updatedPlayer.closestDistanceMeters,
         distanceMeters: measurement.distanceMeters,
         proximity: measurement.level,
+        spottedHiderPosition:
+          measurement.distanceMeters <= SIGHTING_RADIUS_METERS
+            ? state.hidingSpot
+            : null,
         authoritative: true
       };
       this.realtimeRoom.broadcastPlayerMove(authoritativeMove);
-      if (measurement.level === 'ENCONTRADO') {
-        this.finishTurn({ ...state, players }, move.playerId, 'SEEKER');
-      }
       return;
     }
 
@@ -631,7 +667,56 @@ export class GameRoomFacade {
           : Math.round(move.distanceMeters)
       );
       this.proximity.set(move.proximity ?? null);
+      const currentDistance = move.distanceMeters;
+      this.spottedHiderPosition.set(
+        currentDistance !== null &&
+          currentDistance !== undefined &&
+          currentDistance <= SIGHTING_RADIUS_METERS
+          ? move.spottedHiderPosition ?? null
+          : null
+      );
     }
+  }
+
+  private receiveCaptureAttempt(playerId: string, position: GeoPosition): void {
+    const state = this.roomState();
+    const player = state?.players.find(
+      (candidate) => candidate.id === playerId && candidate.role === 'SEEKER'
+    );
+    if (
+      !state ||
+      state.phase !== 'SEEKING' ||
+      this.localRole() !== 'HIDER' ||
+      !state.hidingSpot ||
+      state.winnerId !== null ||
+      !player
+    ) {
+      return;
+    }
+
+    const measurement = this.distanceService.measure(position, state.hidingSpot);
+    if (measurement.distanceMeters > SIGHTING_RADIUS_METERS) {
+      return;
+    }
+
+    const players = state.players.map((candidate) => {
+      if (candidate.id !== playerId) {
+        return candidate;
+      }
+      const isCloser =
+        candidate.closestDistanceMeters === null ||
+        measurement.distanceMeters < candidate.closestDistanceMeters;
+      return {
+        ...candidate,
+        position,
+        pathHistory: this.appendPathPoint(candidate.pathHistory, position),
+        closestPosition: isCloser ? position : candidate.closestPosition,
+        closestDistanceMeters: isCloser
+          ? measurement.distanceMeters
+          : candidate.closestDistanceMeters
+      };
+    });
+    this.finishTurn({ ...state, players }, playerId, 'SEEKER');
   }
 
   private applyState(state: RoomState): void {
@@ -640,6 +725,9 @@ export class GameRoomFacade {
     const localPlayer = state.players.find((player) => player.id === this.localPlayer()?.id);
     if (localPlayer) {
       this.localPlayer.set(localPlayer);
+    }
+    if (state.phase !== 'SEEKING') {
+      this.spottedHiderPosition.set(null);
     }
     this.refreshTimer();
   }
@@ -717,6 +805,11 @@ export class GameRoomFacade {
           }
         : { type: 'HIDER_SURVIVED' }
     );
+    const highlightedSeekerPath = this.selectHighlightedSeekerPath(
+      state.players,
+      winnerId,
+      winnerRole
+    );
     const players = state.players.map((player) => {
       const roundScore = (player.roundScore ?? 0) + (roundScores.get(player.id) ?? 0);
       return {
@@ -725,6 +818,22 @@ export class GameRoomFacade {
         totalScore: player.totalScore + roundScore
       };
     });
+    const turnScores = players.map((player) => this.toTurnScoreSnapshot(player));
+    const lastTurnSummary: LastTurnSummary = {
+      turnNumber: state.currentTurnIndex + 1,
+      previousHider:
+        turnScores.find((player) => player.id === state.hiderId) ?? null,
+      turnWinner: turnScores.find((player) => player.id === winnerId) ?? null,
+      highlightedSeekerPath,
+      turnScores,
+      hiderPosition: state.hidingSpot
+    };
+
+    if (state.currentTurnIndex + 1 < state.turnQueue.length) {
+      this.advanceToNextHider({ ...state, players }, lastTurnSummary);
+      return;
+    }
+
     const finishedAt = Date.now();
 
     void this.publishState({
@@ -733,9 +842,62 @@ export class GameRoomFacade {
       players,
       winnerId,
       winnerRole,
+      highlightedSeekerPath,
+      lastTurnSummary,
       phaseEndsAt: finishedAt + TURN_SUMMARY_DURATION_SECONDS * 1000,
       updatedAt: finishedAt
     });
+  }
+
+  private advanceToNextHider(state: RoomState, lastTurnSummary: LastTurnSummary | null): void {
+    const currentTurnIndex = state.currentTurnIndex + 1;
+    const hiderId = state.turnQueue[currentTurnIndex];
+    if (!hiderId) {
+      return;
+    }
+
+    this.autoConfirmAttempted = false;
+    this.currentPosition.set(null);
+    this.distanceMeters.set(null);
+    this.proximity.set(null);
+    this.spottedHiderPosition.set(null);
+    void this.publishState({
+      ...state,
+      phase: 'HIDING',
+      players: state.players.map((player) => ({
+        ...player,
+        role: player.id === hiderId ? 'HIDER' : 'SEEKER',
+        position: null,
+        closestPosition: null,
+        closestDistanceMeters: null,
+        pathHistory: [],
+        roundScore: 0
+      })),
+      currentTurnIndex,
+      activeSearchZone: null,
+      hidingSpot: null,
+      hiderId,
+      winnerId: null,
+      winnerRole: null,
+      highlightedSeekerPath: null,
+      lastTurnSummary,
+      phaseEndsAt: Date.now() + state.settings.hideSeconds * 1000,
+      updatedAt: Date.now()
+    }, true);
+  }
+
+  private toTurnScoreSnapshot(player: Player): TurnScoreSnapshot {
+    return {
+      id: player.id,
+      nickname: player.nickname,
+      avatarStyle: player.avatarStyle,
+      avatarSeed: player.avatarSeed,
+      role: player.role,
+      roundScore: player.roundScore,
+      totalScore: player.totalScore,
+      closestPosition: player.closestPosition,
+      closestDistanceMeters: player.closestDistanceMeters
+    };
   }
 
   private finishRound(state: RoomState): void {
@@ -748,6 +910,85 @@ export class GameRoomFacade {
       phaseEndsAt: null,
       updatedAt: Date.now()
     });
+  }
+
+  private appendPathPoint(pathHistory: GeoPoint[], position: GeoPosition): GeoPoint[] {
+    const point: GeoPoint = { lat: position.lat, lng: position.lng };
+    const lastPoint = pathHistory[pathHistory.length - 1];
+    if (
+      lastPoint &&
+      this.distanceService.measure(lastPoint, point).distanceMeters <
+        MIN_PATH_POINT_DISTANCE_METERS
+    ) {
+      return pathHistory;
+    }
+
+    const updatedPath = [...pathHistory, point];
+    if (updatedPath.length <= MAX_PATH_POINTS_PER_TURN) {
+      return updatedPath;
+    }
+
+    return updatedPath.filter(
+      (_, index) =>
+        index === 0 ||
+        index === updatedPath.length - 1 ||
+        index % 2 === 0
+    );
+  }
+
+  private selectHighlightedSeekerPath(
+    players: Player[],
+    winnerId: string | null,
+    winnerRole: Player['role']
+  ): HighlightedSeekerPath | null {
+    const capturedSeeker =
+      winnerRole === 'SEEKER'
+        ? players.find((player) => player.id === winnerId && player.role === 'SEEKER')
+        : undefined;
+    const closestSeeker =
+      capturedSeeker ??
+      players
+        .filter(
+          (player) =>
+            player.role === 'SEEKER' &&
+            player.closestDistanceMeters !== null
+        )
+        .sort(
+          (first, second) =>
+            (first.closestDistanceMeters ?? Number.POSITIVE_INFINITY) -
+            (second.closestDistanceMeters ?? Number.POSITIVE_INFINITY)
+        )[0];
+
+    if (!closestSeeker || closestSeeker.pathHistory.length === 0) {
+      return null;
+    }
+
+    const points = closestSeeker.pathHistory.map(({ lat, lng }) => ({ lat, lng }));
+    const finalPosition = capturedSeeker
+      ? closestSeeker.position
+      : closestSeeker.closestPosition;
+    const lastPoint = points[points.length - 1];
+    if (
+      finalPosition &&
+      (!lastPoint || lastPoint.lat !== finalPosition.lat || lastPoint.lng !== finalPosition.lng)
+    ) {
+      const finalPoint = { lat: finalPosition.lat, lng: finalPosition.lng };
+      if (points.length === MAX_PATH_POINTS_PER_TURN) {
+        points[points.length - 1] = finalPoint;
+      } else {
+        points.push(finalPoint);
+      }
+    }
+
+    return {
+      playerId: closestSeeker.id,
+      nickname: closestSeeker.nickname,
+      avatarStyle: closestSeeker.avatarStyle,
+      avatarSeed: closestSeeker.avatarSeed,
+      points,
+      closestDistanceMeters: closestSeeker.closestDistanceMeters,
+      reason: capturedSeeker ? 'CAPTURE' : 'CLOSEST_APPROACH'
+    };
   }
 
   private createLobbyState(
@@ -767,6 +1008,8 @@ export class GameRoomFacade {
       hiderId: null,
       winnerId: null,
       winnerRole: null,
+      highlightedSeekerPath: null,
+      lastTurnSummary: null,
       phaseEndsAt: null,
       updatedAt: Date.now()
     };
@@ -788,6 +1031,7 @@ export class GameRoomFacade {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -834,6 +1078,7 @@ export class GameRoomFacade {
     this.secondsRemaining.set(0);
     this.distanceMeters.set(null);
     this.proximity.set(null);
+    this.spottedHiderPosition.set(null);
     this.currentPosition.set(null);
     this.currentPosition.set(null);
   }

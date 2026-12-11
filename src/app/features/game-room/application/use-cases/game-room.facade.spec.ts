@@ -15,6 +15,7 @@ describe('GameRoomFacade', () => {
       'leaveRoom',
       'broadcastGameState',
       'broadcastPlayerMove',
+      'broadcastCaptureAttempt',
       'updatePlayerPresence',
       'onRoomEvent'
     ]);
@@ -23,6 +24,7 @@ describe('GameRoomFacade', () => {
     }));
     realtimePort.leaveRoom.and.resolveTo();
     realtimePort.broadcastGameState.and.resolveTo();
+    realtimePort.broadcastCaptureAttempt.and.resolveTo();
     realtimePort.updatePlayerPresence.and.resolveTo();
     realtimePort.onRoomEvent.and.callFake((handler) => {
       publishRoomEvent = handler;
@@ -51,6 +53,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -100,7 +103,7 @@ describe('GameRoomFacade', () => {
     expect(facade.localPlayer()?.avatarSeed).toBe('custom seed');
   });
 
-  it('scores a turn when a seeker reaches the hiding spot', async () => {
+  it('requires a manual capture after a seeker reaches the hiding spot', async () => {
     await facade.createRoom('Host');
     const host = facade.localPlayer()!;
     const hider: Player = {
@@ -113,6 +116,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -151,10 +155,12 @@ describe('GameRoomFacade', () => {
     };
     facade.updateSeekerPosition(seekerPosition);
 
-    expect(facade.phase()).toBe('TURN_SUMMARY');
+    expect(facade.phase()).toBe('SEEKING');
     expect(facade.localRole()).toBe('SEEKER');
-    expect(facade.proximity()).toBe('ENCONTRADO');
-    expect(facade.roomState()?.winnerRole).toBe('SEEKER');
+    expect(facade.proximity()).toBe('AVISTADO');
+    expect(facade.spottedHiderPosition()).toEqual(hidingSpot);
+    expect(facade.canAttemptCapture()).toBeTrue();
+    expect(facade.roomState()?.winnerRole).toBeNull();
     expect(facade.roomState()?.currentTurnIndex).toBe(1);
     expect(
       facade.roomState()?.players.find((player) => player.id === host.id)?.position
@@ -163,28 +169,206 @@ describe('GameRoomFacade', () => {
       facade.roomState()?.players.find((player) => player.id === host.id)?.closestDistanceMeters
     ).toBeLessThan(2);
     expect(
-      facade.roomState()?.players.find((player) => player.id === host.id)?.roundScore
-    ).toBeGreaterThan(1000);
+      facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory
+    ).toEqual([{ lat: seekerPosition.lat, lng: seekerPosition.lng }]);
     expect(realtimePort.broadcastPlayerMove).toHaveBeenCalled();
 
-    facade.startNextTurn();
-    expect(facade.phase()).toBe('FINISHED');
-    const winnerTotalScore = facade.roomState()?.players.find(
-      (player) => player.id === host.id
-    )?.totalScore;
-    facade.resetToLobby();
-    expect(facade.phase()).toBe('LOBBY');
-    expect(
-      facade.roomState()?.players.find((player) => player.id === host.id)?.totalScore
-    ).toBe(winnerTotalScore);
+    facade.attemptCaptureHider();
+    expect(realtimePort.broadcastCaptureAttempt).toHaveBeenCalledWith(
+      host.id,
+      seekerPosition
+    );
 
+    facade.updateSeekerPosition({
+      ...seekerPosition,
+      lat: seekerPosition.lat + 0.00001
+    });
+    expect(
+      facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory.length
+    ).toBe(1);
+
+    facade.updateSeekerPosition({
+      ...seekerPosition,
+      lat: hidingSpot.lat + 0.001
+    });
+    expect(facade.spottedHiderPosition()).toBeNull();
+    expect(facade.canAttemptCapture()).toBeFalse();
+    expect(
+      facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory.length
+    ).toBe(2);
+  });
+
+  it('allows only the first in-range seeker capture attempt to win', async () => {
+    await facade.createRoom('Host');
+    const host = facade.localPlayer()!;
+    const firstSeeker: Player = {
+      id: 'first-seeker',
+      nickname: 'First',
+      avatarStyle: 'adventurer',
+      avatarSeed: 'First',
+      isHost: false,
+      role: null,
+      position: null,
+      closestPosition: null,
+      closestDistanceMeters: null,
+      pathHistory: [],
+      roundScore: 0,
+      totalScore: 0
+    };
+    const secondSeeker: Player = {
+      ...firstSeeker,
+      id: 'second-seeker',
+      nickname: 'Second',
+      avatarSeed: 'Second'
+    };
+    publishRoomEvent({ type: 'presence', players: [host, firstSeeker, secondSeeker] });
     facade.startGame();
-    expect(
-      facade.roomState()?.players.find((player) => player.id === host.id)?.roundScore
-    ).toBe(0);
-    expect(
-      facade.roomState()?.players.find((player) => player.id === host.id)?.totalScore
-    ).toBe(winnerTotalScore);
+    facade.updateSeekerPosition({
+      imageId: 'hider-position',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 0
+    });
+    facade.confirmHidingSpot();
+
+    const hidingSpot = facade.roomState()!.hidingSpot!;
+    const winnerRoute = [
+      { lat: hidingSpot.lat + 0.0003, lng: hidingSpot.lng },
+      { lat: hidingSpot.lat + 0.0002, lng: hidingSpot.lng }
+    ];
+    for (const position of winnerRoute) {
+      publishRoomEvent({
+        type: 'player-move',
+        move: {
+          playerId: firstSeeker.id,
+          position,
+          closestPosition: null,
+          closestDistanceMeters: null
+        }
+      });
+    }
+
+    const outsidePosition = { lat: hidingSpot.lat + 0.001, lng: hidingSpot.lng };
+    publishRoomEvent({
+      type: 'capture-attempt',
+      playerId: secondSeeker.id,
+      position: outsidePosition
+    });
+    expect(facade.phase()).toBe('SEEKING');
+
+    const firstPosition = { lat: hidingSpot.lat + 0.00019, lng: hidingSpot.lng };
+    publishRoomEvent({
+      type: 'capture-attempt',
+      playerId: firstSeeker.id,
+      position: firstPosition
+    });
+    await Promise.resolve();
+    expect(facade.phase()).toBe('HIDING');
+    expect(facade.roomState()?.currentTurnIndex).toBe(1);
+    expect(facade.roomState()?.lastTurnSummary?.turnWinner?.id).toBe(firstSeeker.id);
+    expect(facade.roomState()?.lastTurnSummary?.highlightedSeekerPath).toEqual(
+      jasmine.objectContaining({
+        playerId: firstSeeker.id,
+        nickname: firstSeeker.nickname,
+        reason: 'CAPTURE',
+        points: [
+          ...winnerRoute.map(({ lat, lng }) => ({ lat, lng })),
+          firstPosition
+        ]
+      })
+    );
+    expect(realtimePort.broadcastGameState).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        phase: 'HIDING',
+        lastTurnSummary: jasmine.objectContaining({
+          turnWinner: jasmine.objectContaining({
+            id: firstSeeker.id,
+            nickname: firstSeeker.nickname
+          }),
+          highlightedSeekerPath: jasmine.objectContaining({
+            playerId: firstSeeker.id,
+            nickname: firstSeeker.nickname,
+            avatarStyle: firstSeeker.avatarStyle,
+            avatarSeed: firstSeeker.avatarSeed
+          })
+        })
+      })
+    );
+
+    publishRoomEvent({
+      type: 'capture-attempt',
+      playerId: secondSeeker.id,
+      position: { lat: hidingSpot.lat + 0.00001, lng: hidingSpot.lng }
+    });
+    expect(facade.roomState()?.lastTurnSummary?.turnWinner?.id).toBe(firstSeeker.id);
+  });
+
+  it('highlights the closest seeker path when the hiding time expires', async () => {
+    await facade.createRoom('Host');
+    const host = facade.localPlayer()!;
+    const seekerOne: Player = {
+      id: 'seeker-one',
+      nickname: 'One',
+      avatarStyle: 'adventurer',
+      avatarSeed: 'One',
+      isHost: false,
+      role: null,
+      position: null,
+      closestPosition: null,
+      closestDistanceMeters: null,
+      pathHistory: [],
+      roundScore: 0,
+      totalScore: 0
+    };
+    const seekerTwo: Player = {
+      ...seekerOne,
+      id: 'seeker-two',
+      nickname: 'Two',
+      avatarSeed: 'Two'
+    };
+    publishRoomEvent({ type: 'presence', players: [host, seekerOne, seekerTwo] });
+    facade.startGame();
+    facade.updateSeekerPosition({
+      imageId: 'hiding-point',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 0
+    });
+    facade.confirmHidingSpot();
+    const hidingSpot = facade.roomState()!.hidingSpot!;
+    const sendMove = (playerId: string, offset: number): void => {
+      publishRoomEvent({
+        type: 'player-move',
+        move: {
+          playerId,
+          position: { lat: hidingSpot.lat + offset, lng: hidingSpot.lng },
+          closestPosition: null,
+          closestDistanceMeters: null
+        }
+      });
+    };
+
+    sendMove(seekerOne.id, 0.001);
+    sendMove(seekerOne.id, 0.0009);
+    sendMove(seekerTwo.id, 0.0003);
+    sendMove(seekerTwo.id, 0.0002);
+
+    publishRoomEvent({
+      type: 'game-state',
+      state: {
+        ...facade.roomState()!,
+        phaseEndsAt: Date.now() - 1
+      }
+    });
+
+    const highlightedPath = facade.roomState()?.lastTurnSummary?.highlightedSeekerPath;
+    expect(facade.phase()).toBe('HIDING');
+    expect(facade.roomState()?.lastTurnSummary?.hiderPosition).toEqual(hidingSpot);
+    expect(highlightedPath?.playerId).toBe(seekerTwo.id);
+    expect(highlightedPath?.nickname).toBe(seekerTwo.nickname);
+    expect(highlightedPath?.reason).toBe('CLOSEST_APPROACH');
+    expect(highlightedPath?.points.length).toBe(2);
+    expect(highlightedPath?.closestDistanceMeters).toBeLessThan(30);
   });
 
   it('lets the host reset accumulated scores only in the lobby', async () => {
@@ -200,6 +384,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 125,
       totalScore: 900
     };
@@ -226,6 +411,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -251,7 +437,7 @@ describe('GameRoomFacade', () => {
     expect(facade.roomState()?.hidingSpot).toEqual(exactPosition);
   });
 
-  it('rotates through every queued hider before finishing the round', async () => {
+  it('immediately rotates to the next hider and keeps the previous turn summary', async () => {
     await facade.createRoom('Host');
     const host = facade.localPlayer()!;
     const guest: Player = {
@@ -264,6 +450,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -286,12 +473,17 @@ describe('GameRoomFacade', () => {
         phaseEndsAt: Date.now() - 1
       }
     });
-    expect(facade.phase()).toBe('TURN_SUMMARY');
+    expect(facade.phase()).toBe('HIDING');
+    expect(facade.roomState()?.lastTurnSummary?.previousHider?.id).toBe(host.id);
+    expect(facade.roomState()?.lastTurnSummary?.hiderPosition).toEqual({
+      imageId: 'first-turn-image',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 0
+    });
     expect(facade.roomState()?.players.find((player) => player.id === host.id)?.totalScore)
       .toBeGreaterThan(0);
 
-    facade.startNextTurn();
-    expect(facade.phase()).toBe('HIDING');
     expect(facade.roomState()?.currentTurnIndex).toBe(1);
     expect(facade.localRole()).toBe('SEEKER');
     expect(facade.roomState()?.players.find((player) => player.id === guest.id)?.role)
@@ -299,7 +491,6 @@ describe('GameRoomFacade', () => {
     expect(facade.roomState()?.players.find((player) => player.id === host.id)?.totalScore)
       .toBeGreaterThan(0);
 
-    const finalHidingSpot = { lat: 7.894, lng: -72.5078 };
     const secondTurn = facade.roomState()!;
     publishRoomEvent({
       type: 'game-state',
@@ -307,31 +498,26 @@ describe('GameRoomFacade', () => {
         ...secondTurn,
         phase: 'SEEKING',
         hiderId: guest.id,
-        hidingSpot: finalHidingSpot,
-        players: secondTurn.players.map((player) =>
-          player.id === guest.id ? { ...player, position: finalHidingSpot } : player
-        ),
-        phaseEndsAt: Date.now() + 60_000
+        hidingSpot: { lat: 7.894, lng: -72.5078 },
+        phaseEndsAt: Date.now() - 1
       }
-    });
-    facade.updateSeekerPosition({
-      imageId: 'final-turn-image',
-      lat: finalHidingSpot.lat + 0.00001,
-      lng: finalHidingSpot.lng,
-      bearing: 0
     });
 
     expect(facade.phase()).toBe('TURN_SUMMARY');
     expect(facade.roomState()?.currentTurnIndex).toBe(1);
     expect(facade.roomState()?.turnQueue).toEqual([host.id, guest.id]);
+    expect(facade.roomState()?.lastTurnSummary?.previousHider?.id).toBe(guest.id);
     facade.startNextTurn();
     expect(facade.phase()).toBe('FINISHED');
     expect(
       facade.roomState()?.players.find((player) => player.id === host.id)?.totalScore
-    ).toBeGreaterThan(1250);
+    ).toBeGreaterThan(0);
+    expect(
+      facade.roomState()?.players.find((player) => player.id === guest.id)?.totalScore
+    ).toBeGreaterThan(0);
   });
 
-  it('automatically starts the next turn after the six-second summary', fakeAsync(() => {
+  it('starts the next hider immediately and finishes five seconds after the final summary', fakeAsync(() => {
     facade.createRoom('Host');
     flushMicrotasks();
     const host = facade.localPlayer()!;
@@ -345,6 +531,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -365,36 +552,24 @@ describe('GameRoomFacade', () => {
         phaseEndsAt: Date.now() - 1
       }
     });
-    expect(facade.phase()).toBe('TURN_SUMMARY');
-    expect(facade.secondsRemaining()).toBe(6);
-
-    const startNextTurn = spyOn(facade, 'startNextTurn').and.callThrough();
-    tick(6000);
-    expect(startNextTurn).toHaveBeenCalled();
-
     expect(facade.phase()).toBe('HIDING');
     expect(facade.roomState()?.currentTurnIndex).toBe(1);
     expect(facade.roomState()?.hiderId).toBe(guest.id);
+    expect(facade.roomState()?.lastTurnSummary?.previousHider?.id).toBe(host.id);
 
-    const finalHidingSpot = { lat: 7.894, lng: -72.5078 };
     const secondTurn = facade.roomState()!;
     publishRoomEvent({
       type: 'game-state',
       state: {
         ...secondTurn,
         phase: 'SEEKING',
-        hidingSpot: finalHidingSpot,
-        phaseEndsAt: Date.now() + 60_000
+        hidingSpot: { lat: 7.894, lng: -72.5078 },
+        phaseEndsAt: Date.now() - 1
       }
     });
-    facade.updateSeekerPosition({
-      imageId: 'auto-final-turn-image',
-      lat: finalHidingSpot.lat + 0.00001,
-      lng: finalHidingSpot.lng,
-      bearing: 0
-    });
     expect(facade.phase()).toBe('TURN_SUMMARY');
-    tick(6000);
+    expect(facade.secondsRemaining()).toBe(5);
+    tick(5000);
     expect(facade.phase()).toBe('FINISHED');
     facade.leaveRoom();
     flushMicrotasks();
@@ -413,6 +588,7 @@ describe('GameRoomFacade', () => {
       position: null,
       closestPosition: null,
       closestDistanceMeters: null,
+      pathHistory: [],
       roundScore: 0,
       totalScore: 0
     };
@@ -441,7 +617,11 @@ describe('GameRoomFacade', () => {
       jasmine.objectContaining({
         playerId: guest.id,
         authoritative: true,
-        proximity: 'ENCONTRADO'
+        proximity: 'AVISTADO',
+        spottedHiderPosition: jasmine.objectContaining({
+          lat: 7.8939,
+          lng: -72.5078
+        })
       })
     );
     expect(facade.roomState()?.hidingSpot).toEqual({
