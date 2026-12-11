@@ -1,13 +1,25 @@
 import { Inject, Injectable } from '@angular/core';
 import type { IViewer, KeyboardComponent, Viewer, ViewerOptions } from 'mapillary-js';
 import { MAPILLARY_TOKEN } from '../../../../core/config/mapillary-token';
+import { calculateDistanceMeters } from '../../../../shared/domain/services/geospatial-distance';
 import { PlayerPosition } from '../../domain/models/player-position';
 import { StreetViewerPort } from '../../domain/ports/street-viewer.port';
 
 interface MapillaryImage {
   id: string;
-  is_pano?: boolean;
+  is_pano?: unknown;
+  geometry: {
+    coordinates: [number, number];
+  };
 }
+
+interface NearbyImage {
+  position: PlayerPosition;
+  distanceMeters: number;
+  isPano: boolean;
+}
+
+const DEFAULT_IMAGE_SEARCH_RADIUS_METERS = 1200;
 
 @Injectable()
 export class MapillaryStreetViewerAdapter implements StreetViewerPort {
@@ -98,18 +110,63 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
 
   async findRandomImageNear(lat: number, lng: number): Promise<string> {
     this.ensureAccessToken();
-
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
-      throw new Error('Mapillary search coordinates must be finite numbers.');
+    const images = await this.searchImages(
+      lat,
+      lng,
+      DEFAULT_IMAGE_SEARCH_RADIUS_METERS
+    );
+    if (images.length === 0) {
+      throw new Error('Mapillary found no images near the requested coordinates.');
     }
 
-    const radius = 0.01;
-    const bbox = [lng - radius, lat - radius, lng + radius, lat + radius]
-      .map((coordinate) => coordinate.toFixed(4))
+    const panoramas = images.filter((image) => image.isPano);
+    const candidates = panoramas.length > 0 ? panoramas : images;
+    return candidates[Math.floor(Math.random() * candidates.length)].position.imageId;
+  }
+
+  async findNearestImageNear(
+    lat: number,
+    lng: number,
+    radiusMeters: number
+  ): Promise<PlayerPosition | null> {
+    this.ensureAccessToken();
+    const images = await this.searchImages(lat, lng, radiusMeters);
+    const preferred = images.find((image) => image.isPano) ?? images[0];
+    return preferred?.position ?? null;
+  }
+
+  private async searchImages(
+    lat: number,
+    lng: number,
+    radiusMeters: number
+  ): Promise<NearbyImage[]> {
+    if (
+      !Number.isFinite(lat) ||
+      lat < -90 ||
+      lat > 90 ||
+      !Number.isFinite(lng) ||
+      lng < -180 ||
+      lng > 180 ||
+      !Number.isFinite(radiusMeters) ||
+      radiusMeters <= 0
+    ) {
+      throw new Error('Mapillary search coordinates and radius must be valid.');
+    }
+
+    const latitudeDelta = radiusMeters / 111_320;
+    const longitudeScale = Math.max(Math.cos((lat * Math.PI) / 180), 0.01);
+    const longitudeDelta = radiusMeters / (111_320 * longitudeScale);
+    const bbox = [
+      Math.max(-180, lng - longitudeDelta),
+      Math.max(-90, lat - latitudeDelta),
+      Math.min(180, lng + longitudeDelta),
+      Math.min(90, lat + latitudeDelta)
+    ]
+      .map((coordinate) => coordinate.toFixed(6))
       .join(',');
     const url = new URL('https://graph.mapillary.com/images');
     url.searchParams.set('access_token', this.accessToken);
-    url.searchParams.set('fields', 'id,is_pano');
+    url.searchParams.set('fields', 'id,is_pano,geometry');
     url.searchParams.set('bbox', bbox);
     url.searchParams.set('limit', '15');
 
@@ -128,28 +185,30 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
       throw new Error('Mapillary returned an invalid image search response.');
     }
 
-    const images = result.data.filter(
-      (image): image is MapillaryImage =>
-        typeof image === 'object' &&
-        image !== null &&
-        'id' in image &&
-        typeof image.id === 'string'
-    );
-    const panoramas = images.filter((image) => image.is_pano === true);
-    const candidates = panoramas.length > 0 ? panoramas : images;
-
-    if (candidates.length === 0) {
-      throw new Error('Mapillary found no images near the requested coordinates.');
-    }
-
-    return candidates[Math.floor(Math.random() * candidates.length)].id;
+    return result.data
+      .filter(isMapillaryImage)
+      .map((image) => {
+        const [imageLng, imageLat] = image.geometry.coordinates;
+        const position: PlayerPosition = {
+          imageId: image.id,
+          lat: imageLat,
+          lng: imageLng,
+          bearing: 0
+        };
+        return {
+          position,
+          distanceMeters: calculateDistanceMeters({ lat, lng }, position),
+          isPano: image.is_pano === true
+        };
+      })
+      .filter((image) => image.distanceMeters <= radiusMeters)
+      .sort((first, second) => first.distanceMeters - second.distanceMeters);
   }
 
   async moveToLocation(lat: number, lng: number): Promise<void> {
     if (!this.viewer) {
       throw new Error('El visor de Mapillary todavía no está inicializado.');
     }
-
     const imageId = await this.findRandomImageNear(lat, lng);
     await this.moveToImage(imageId);
   }
@@ -206,4 +265,29 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
       console.warn(`No se pudo desactivar el componente Mapillary "${name}".`, error);
     }
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isMapillaryImage(value: unknown): value is MapillaryImage {
+  if (!isRecord(value) || typeof value['id'] !== 'string') {
+    return false;
+  }
+  const geometry = value['geometry'];
+  if (!isRecord(geometry) || !Array.isArray(geometry['coordinates'])) {
+    return false;
+  }
+  const [lng, lat] = geometry['coordinates'];
+  return (
+    typeof lng === 'number' &&
+    Number.isFinite(lng) &&
+    lng >= -180 &&
+    lng <= 180 &&
+    typeof lat === 'number' &&
+    Number.isFinite(lat) &&
+    lat >= -90 &&
+    lat <= 90
+  );
 }

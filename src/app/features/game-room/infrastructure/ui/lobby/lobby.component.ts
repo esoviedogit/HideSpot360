@@ -4,24 +4,15 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { PlatformService } from '../../../../../core/services/platform.service';
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
-import { GameSettings } from '../../../domain/models/game-settings';
+import {
+  GameSettings,
+  SEARCH_RADIUS_OPTIONS
+} from '../../../domain/models/game-settings';
 import {
   AvatarStyle,
   buildAvatarUrl,
   DEFAULT_AVATAR_STYLE
 } from '../../../../../shared/domain/avatar';
-
-interface CityOption {
-  name: string;
-  centerLat: number;
-  centerLng: number;
-}
-
-const CITIES: CityOption[] = [
-  { name: 'Cúcuta', centerLat: 7.8939, centerLng: -72.5078 },
-  { name: 'Bogotá', centerLat: 4.711, centerLng: -74.0721 },
-  { name: 'Medellín', centerLat: 6.2442, centerLng: -75.5812 }
-];
 
 @Component({
   selector: 'app-lobby',
@@ -30,7 +21,7 @@ const CITIES: CityOption[] = [
   styleUrl: './lobby.component.scss'
 })
 export class LobbyComponent {
-  readonly cities = CITIES;
+  readonly searchRadiusOptions = SEARCH_RADIUS_OPTIONS;
   readonly avatarStyles = [
     { value: 'adventurer', label: 'Explorador' },
     { value: 'pixel-art', label: 'Pixel Art' },
@@ -40,7 +31,7 @@ export class LobbyComponent {
   avatarStyle: AvatarStyle = DEFAULT_AVATAR_STYLE;
   nickname = '';
   roomCodeInput = '';
-  selectedCity = CITIES[0];
+  searchRadiusMeters: GameSettings['searchRadiusMeters'] = 500;
   hideSeconds = 60;
   seekSeconds = 180;
   copied = false;
@@ -120,9 +111,7 @@ export class LobbyComponent {
 
   private settings(): GameSettings {
     return {
-      cityName: this.selectedCity.name,
-      centerLat: this.selectedCity.centerLat,
-      centerLng: this.selectedCity.centerLng,
+      searchRadiusMeters: this.searchRadiusMeters,
       hideSeconds: Number(this.hideSeconds),
       seekSeconds: Number(this.seekSeconds)
     };

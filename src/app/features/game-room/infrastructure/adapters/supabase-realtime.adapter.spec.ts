@@ -13,6 +13,13 @@ describe('sanitizeRoomStateForBroadcast', () => {
     roomCode: 'ABC234',
     phase: 'SEEKING',
     settings: DEFAULT_GAME_SETTINGS,
+    turnQueue: ['hider', 'seeker'],
+    currentTurnIndex: 0,
+    activeSearchZone: {
+      centerLat: 7.894,
+      centerLng: -72.5077,
+      radiusMeters: 500
+    },
     players: [
       {
         id: 'hider',
@@ -23,7 +30,9 @@ describe('sanitizeRoomStateForBroadcast', () => {
         role: 'HIDER',
         position: hiddenPosition,
         closestPosition: hiddenPosition,
-        closestDistanceMeters: 0
+        closestDistanceMeters: 0,
+        roundScore: 0,
+        totalScore: 0
       },
       {
         id: 'seeker',
@@ -34,7 +43,9 @@ describe('sanitizeRoomStateForBroadcast', () => {
         role: 'SEEKER',
         position: null,
         closestPosition: null,
-        closestDistanceMeters: null
+        closestDistanceMeters: null,
+        roundScore: 0,
+        totalScore: 0
       }
     ],
     hidingSpot: hiddenPosition,
@@ -52,9 +63,10 @@ describe('sanitizeRoomStateForBroadcast', () => {
     expect(sharedState.players[0].position).toBeNull();
     expect(sharedState.players[0].closestPosition).toBeNull();
     expect(sharedState.players[0].closestDistanceMeters).toBeNull();
+    expect(sharedState.activeSearchZone).toEqual(state.activeSearchZone);
   });
 
-  it('reveals the exact spot only when the game is finished', () => {
+  it('reveals the exact spot when the game is finished', () => {
     const finalState = {
       ...state,
       phase: 'FINISHED' as const,
@@ -63,5 +75,16 @@ describe('sanitizeRoomStateForBroadcast', () => {
     };
 
     expect(sanitizeRoomStateForBroadcast(finalState).hidingSpot).toEqual(hiddenPosition);
+  });
+
+  it('reveals the hider location for a turn summary before the next turn', () => {
+    const summaryState = {
+      ...state,
+      phase: 'TURN_SUMMARY' as const
+    };
+
+    const sharedState = sanitizeRoomStateForBroadcast(summaryState);
+    expect(sharedState.hidingSpot).toEqual(hiddenPosition);
+    expect(sharedState.players[0].position).toEqual(hiddenPosition);
   });
 });

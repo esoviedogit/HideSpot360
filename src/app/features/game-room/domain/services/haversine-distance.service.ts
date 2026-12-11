@@ -17,7 +17,7 @@ export interface ProximityResult {
 export { calculateDistanceMeters };
 
 export function getProximityLevel(distanceMeters: number): ProximityLevel {
-  if (distanceMeters <= 10) {
+  if (distanceMeters <= 20) {
     return 'ENCONTRADO';
   }
   if (distanceMeters <= 50) {

@@ -1,5 +1,9 @@
 import { DestroyRef, Inject, Injectable, computed, signal } from '@angular/core';
-import { DEFAULT_GAME_SETTINGS, GameSettings } from '../../domain/models/game-settings';
+import {
+  DEFAULT_GAME_SETTINGS,
+  GameSettings,
+  SEARCH_RADIUS_OPTIONS
+} from '../../domain/models/game-settings';
 import type { GamePhase } from '../../domain/models/game-phase';
 import type { GeoPosition } from '../../domain/models/geo-position';
 import type { Player } from '../../domain/models/player';
@@ -12,11 +16,14 @@ import {
   HaversineDistanceService,
   ProximityLevel
 } from '../../domain/services/haversine-distance.service';
+import { ScoreCalculatorService } from '../../domain/services/score-calculator.service';
+import { SearchZoneService } from '../../domain/services/search-zone.service';
 import { REALTIME_ROOM_PORT } from './game-room.tokens';
 import { RoomState } from '../../domain/models/room-state';
 import { DEFAULT_AVATAR_STYLE, AvatarStyle } from '../../../../shared/domain/avatar';
 
 const ROOM_CODE_CHARACTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const TURN_SUMMARY_DURATION_SECONDS = 6;
 
 function mergePlayers(...sources: Player[][]): Player[] {
   const players = new Map<string, Player>();
@@ -34,8 +41,22 @@ export class GameRoomFacade {
   readonly players = signal<Player[]>([]);
   readonly localPlayer = signal<Player | null>(null);
   readonly roomCode = computed(() => this.roomState()?.roomCode ?? '');
+  readonly rankedPlayers = computed(() =>
+    [...this.players()].sort(
+      (first, second) =>
+        second.totalScore - first.totalScore ||
+        second.roundScore - first.roundScore ||
+        first.nickname.localeCompare(second.nickname)
+    )
+  );
   readonly phase = computed<GamePhase>(() => this.roomState()?.phase ?? 'LOBBY');
   readonly localRole = computed(() => this.localPlayer()?.role ?? null);
+  readonly activeSeekerSearchZone = computed(() => {
+    const state = this.roomState();
+    return state?.phase === 'SEEKING' && this.localRole() === 'SEEKER'
+      ? state.activeSearchZone
+      : null;
+  });
   readonly isHost = computed(() => this.localPlayer()?.isHost ?? false);
   readonly canConfirmHidingSpot = computed(
     () =>
@@ -51,11 +72,15 @@ export class GameRoomFacade {
 
   private readonly currentPosition = signal<GeoPosition | null>(null);
   private readonly unsubscribeRoomEvents: () => void;
+  private readonly connectedPlayerIds = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
+  private autoConfirmAttempted = false;
 
   constructor(
     @Inject(REALTIME_ROOM_PORT) private readonly realtimeRoom: RealtimeRoomPort,
     private readonly distanceService: HaversineDistanceService,
+    private readonly scoreCalculator: ScoreCalculatorService,
+    private readonly searchZoneService: SearchZoneService,
     destroyRef: DestroyRef
   ) {
     this.unsubscribeRoomEvents = realtimeRoom.onRoomEvent((event) => this.handleRoomEvent(event));
@@ -79,7 +104,7 @@ export class GameRoomFacade {
       return;
     }
     if (!this.isValidSettings(settings)) {
-      this.error.set('Revisa la ciudad y la duración de las rondas.');
+      this.error.set('Revisa el radio de búsqueda y la duración de las rondas.');
       return;
     }
 
@@ -96,6 +121,11 @@ export class GameRoomFacade {
             continue;
           }
 
+          this.connectedPlayerIds.clear();
+          snapshot.players.forEach((roomPlayer) =>
+            this.connectedPlayerIds.add(roomPlayer.id)
+          );
+          this.connectedPlayerIds.add(player.id);
           const roomPlayers = mergePlayers(snapshot.players, [player]);
           const state = this.createLobbyState(roomCode, settings, roomPlayers);
           this.applyState(state);
@@ -130,6 +160,11 @@ export class GameRoomFacade {
         const player = this.makePlayer(cleanNickname, false, avatarStyle, avatarSeed);
         this.localPlayer.set(player);
         const snapshot = await this.realtimeRoom.joinRoom(cleanRoomCode, player);
+        this.connectedPlayerIds.clear();
+        snapshot.players.forEach((roomPlayer) =>
+          this.connectedPlayerIds.add(roomPlayer.id)
+        );
+        this.connectedPlayerIds.add(player.id);
 
         if (!snapshot.players.some((roomPlayer) => roomPlayer.isHost)) {
           throw new Error('No hay un anfitrión conectado en esa sala.');
@@ -172,7 +207,7 @@ export class GameRoomFacade {
       return;
     }
     if (!this.isValidSettings(settings)) {
-      this.error.set('Revisa la ciudad y la duración de las rondas.');
+      this.error.set('Revisa el radio de búsqueda y la duración de las rondas.');
       return;
     }
 
@@ -186,7 +221,9 @@ export class GameRoomFacade {
 
   startGame(): void {
     const state = this.roomState();
-    const onlinePlayers = this.players();
+    const onlinePlayers = this.players().filter((player) =>
+      this.connectedPlayerIds.has(player.id)
+    );
     if (!state || !this.isHost() || state.phase !== 'LOBBY') {
       return;
     }
@@ -195,24 +232,30 @@ export class GameRoomFacade {
       return;
     }
 
-    const hider = onlinePlayers[Math.floor(Math.random() * onlinePlayers.length)];
+    const turnQueue = onlinePlayers.map((player) => player.id);
+    const hiderId = turnQueue[0];
+    this.autoConfirmAttempted = false;
     this.currentPosition.set(null);
     this.distanceMeters.set(null);
     this.proximity.set(null);
     const players = onlinePlayers.map((player) => ({
       ...player,
-      role: player.id === hider.id ? ('HIDER' as const) : ('SEEKER' as const),
+      role: player.id === hiderId ? ('HIDER' as const) : ('SEEKER' as const),
       position: null,
       closestPosition: null,
-      closestDistanceMeters: null
+      closestDistanceMeters: null,
+      roundScore: 0
     }));
     this.error.set(null);
     void this.publishState({
       ...state,
       phase: 'HIDING',
       players,
+      turnQueue,
+      currentTurnIndex: 0,
+      activeSearchZone: null,
       hidingSpot: null,
-      hiderId: hider.id,
+      hiderId,
       winnerId: null,
       winnerRole: null,
       phaseEndsAt: Date.now() + state.settings.hideSeconds * 1000,
@@ -239,9 +282,15 @@ export class GameRoomFacade {
     }
 
     this.error.set(null);
+    this.autoConfirmAttempted = true;
+    const activeSearchZone = this.searchZoneService.createZone(
+      position,
+      state.settings.searchRadiusMeters
+    );
     void this.publishState({
       ...state,
       phase: 'SEEKING',
+      activeSearchZone,
       hidingSpot: position,
       phaseEndsAt: Date.now() + state.settings.seekSeconds * 1000,
       players: state.players.map((roomPlayer) =>
@@ -298,18 +347,11 @@ export class GameRoomFacade {
     });
 
     if (this.proximity() === 'ENCONTRADO') {
-      void this.publishState({
-        ...movedState,
-        phase: 'FINISHED',
-        winnerId: player.id,
-        winnerRole: 'SEEKER',
-        phaseEndsAt: null,
-        updatedAt: Date.now()
-      });
+      this.finishTurn(movedState, player.id, 'SEEKER');
     }
   }
 
-  resetToLobby(): void {
+  resetToLobby(resetScores = false): void {
     const state = this.roomState();
     if (!state || !this.isHost() || state.phase !== 'FINISHED') {
       return;
@@ -326,8 +368,13 @@ export class GameRoomFacade {
         role: null,
         position: null,
         closestPosition: null,
-        closestDistanceMeters: null
+        closestDistanceMeters: null,
+        roundScore: 0,
+        totalScore: resetScores ? 0 : player.totalScore
       })),
+      turnQueue: [],
+      currentTurnIndex: 0,
+      activeSearchZone: null,
       hidingSpot: null,
       hiderId: null,
       winnerId: null,
@@ -335,6 +382,66 @@ export class GameRoomFacade {
       phaseEndsAt: null,
       updatedAt: Date.now()
     }, true);
+  }
+
+  startNextTurn(): void {
+    const state = this.roomState();
+    if (
+      !state ||
+      !this.isHost() ||
+      state.phase !== 'TURN_SUMMARY'
+    ) {
+      return;
+    }
+
+    if (state.currentTurnIndex + 1 >= state.turnQueue.length) {
+      this.finishRound(state);
+      return;
+    }
+
+    const currentTurnIndex = state.currentTurnIndex + 1;
+    const hiderId = state.turnQueue[currentTurnIndex];
+    this.autoConfirmAttempted = false;
+    this.currentPosition.set(null);
+    this.distanceMeters.set(null);
+    this.proximity.set(null);
+    void this.publishState({
+      ...state,
+      phase: 'HIDING',
+      players: state.players.map((player) => ({
+        ...player,
+        role: player.id === hiderId ? 'HIDER' : 'SEEKER',
+        position: null,
+        closestPosition: null,
+        closestDistanceMeters: null,
+        roundScore: 0
+      })),
+      currentTurnIndex,
+      activeSearchZone: null,
+      hidingSpot: null,
+      hiderId,
+      winnerId: null,
+      winnerRole: null,
+      phaseEndsAt: Date.now() + state.settings.hideSeconds * 1000,
+      updatedAt: Date.now()
+    }, true);
+  }
+
+  resetScores(): void {
+    const state = this.roomState();
+    if (!state || !this.isHost() || state.phase !== 'LOBBY') {
+      return;
+    }
+
+    void this.publishState({
+      ...state,
+      players: state.players.map((player) => ({
+        ...player,
+        roundScore: 0,
+        totalScore: 0
+      })),
+      updatedAt: Date.now()
+    });
   }
 
   private async runAction(action: () => Promise<void>, cleanupOnError = false): Promise<void> {
@@ -383,14 +490,20 @@ export class GameRoomFacade {
     }
 
     if (event.type === 'presence') {
-      const previousIds = this.players().map((player) => player.id).sort().join(',');
-      this.players.set(event.players);
+      const previousIds = [...this.connectedPlayerIds].sort().join(',');
+      this.connectedPlayerIds.clear();
+      event.players.forEach((player) => this.connectedPlayerIds.add(player.id));
       const currentState = this.roomState();
+      const connectedIds = new Set(event.players.map((player) => player.id));
+      const players =
+        currentState?.phase === 'LOBBY'
+          ? mergePlayers(
+              event.players,
+              currentState.players.filter((player) => connectedIds.has(player.id))
+            )
+          : currentState?.players ?? event.players;
+      this.players.set(players);
       if (currentState) {
-        const players =
-          currentState.phase === 'LOBBY'
-            ? mergePlayers(event.players, currentState.players)
-            : currentState.players;
         const nextState = { ...currentState, players };
         this.roomState.set(nextState);
         const currentIds = event.players.map((player) => player.id).sort().join(',');
@@ -436,7 +549,7 @@ export class GameRoomFacade {
     };
     if (
       isLocalHider &&
-      state.phase === 'FINISHED' &&
+      (state.phase === 'FINISHED' || state.phase === 'TURN_SUMMARY') &&
       !state.hidingSpot &&
       mergedIncomingState.hidingSpot
     ) {
@@ -506,15 +619,7 @@ export class GameRoomFacade {
       };
       this.realtimeRoom.broadcastPlayerMove(authoritativeMove);
       if (measurement.level === 'ENCONTRADO') {
-        void this.publishState({
-          ...state,
-          phase: 'FINISHED',
-          players,
-          winnerId: move.playerId,
-          winnerRole: 'SEEKER',
-          phaseEndsAt: null,
-          updatedAt: Date.now()
-        });
+        this.finishTurn({ ...state, players }, move.playerId, 'SEEKER');
       }
       return;
     }
@@ -526,17 +631,6 @@ export class GameRoomFacade {
           : Math.round(move.distanceMeters)
       );
       this.proximity.set(move.proximity ?? null);
-      if (move.proximity === 'ENCONTRADO') {
-        void this.publishState({
-          ...state,
-          phase: 'FINISHED',
-          players,
-          winnerId: move.playerId,
-          winnerRole: 'SEEKER',
-          phaseEndsAt: null,
-          updatedAt: Date.now()
-        });
-      }
     }
   }
 
@@ -573,6 +667,16 @@ export class GameRoomFacade {
 
     const remaining = Math.max(0, Math.ceil((state.phaseEndsAt - Date.now()) / 1000));
     this.secondsRemaining.set(remaining);
+    if (
+      remaining === 0 &&
+      state.phase === 'HIDING' &&
+      state.hiderId === this.localPlayer()?.id &&
+      !this.autoConfirmAttempted
+    ) {
+      this.autoConfirmAttempted = true;
+      this.confirmHidingSpot();
+      return;
+    }
     if (remaining === 0 && this.isHost()) {
       this.advanceTimedPhase(state);
     }
@@ -580,37 +684,70 @@ export class GameRoomFacade {
 
   private advanceTimedPhase(state: RoomState): void {
     if (state.phase === 'HIDING') {
-      if (!state.hidingSpot) {
-        void this.publishState({
-          ...state,
-          phase: 'FINISHED',
-          winnerId: state.players.find((player) => player.role === 'SEEKER')?.id ?? null,
-          winnerRole: 'SEEKER',
-          phaseEndsAt: null,
-          updatedAt: Date.now()
-        });
-        return;
-      }
-
-      void this.publishState({
-        ...state,
-        phase: 'SEEKING',
-        phaseEndsAt: Date.now() + state.settings.seekSeconds * 1000,
-        updatedAt: Date.now()
-      });
       return;
     }
 
     if (state.phase === 'SEEKING') {
-      void this.publishState({
-        ...state,
-        phase: 'FINISHED',
-        winnerId: state.hiderId,
-        winnerRole: 'HIDER',
-        phaseEndsAt: null,
-        updatedAt: Date.now()
-      });
+      this.finishTurn(state, state.hiderId, 'HIDER');
+      return;
     }
+
+    if (state.phase === 'TURN_SUMMARY') {
+      this.startNextTurn();
+    }
+  }
+
+  private finishTurn(
+    state: RoomState,
+    winnerId: string | null,
+    winnerRole: Player['role']
+  ): void {
+    if (state.phase !== 'SEEKING' || this.phase() !== 'SEEKING') {
+      return;
+    }
+
+    const roundScores = this.scoreCalculator.calculateRoundScores(
+      state.players,
+      winnerRole === 'SEEKER'
+        ? {
+            type: 'SEEKER_FOUND',
+            winnerId: winnerId ?? '',
+            remainingSeekSeconds: this.secondsRemaining(),
+            totalSeekSeconds: state.settings.seekSeconds
+          }
+        : { type: 'HIDER_SURVIVED' }
+    );
+    const players = state.players.map((player) => {
+      const roundScore = (player.roundScore ?? 0) + (roundScores.get(player.id) ?? 0);
+      return {
+        ...player,
+        roundScore,
+        totalScore: player.totalScore + roundScore
+      };
+    });
+    const finishedAt = Date.now();
+
+    void this.publishState({
+      ...state,
+      phase: 'TURN_SUMMARY',
+      players,
+      winnerId,
+      winnerRole,
+      phaseEndsAt: finishedAt + TURN_SUMMARY_DURATION_SECONDS * 1000,
+      updatedAt: finishedAt
+    });
+  }
+
+  private finishRound(state: RoomState): void {
+    if (state.phase !== 'TURN_SUMMARY' || this.phase() !== 'TURN_SUMMARY') {
+      return;
+    }
+    void this.publishState({
+      ...state,
+      phase: 'FINISHED',
+      phaseEndsAt: null,
+      updatedAt: Date.now()
+    });
   }
 
   private createLobbyState(
@@ -623,6 +760,9 @@ export class GameRoomFacade {
       phase: 'LOBBY',
       settings,
       players,
+      turnQueue: [],
+      currentTurnIndex: 0,
+      activeSearchZone: null,
       hidingSpot: null,
       hiderId: null,
       winnerId: null,
@@ -647,7 +787,9 @@ export class GameRoomFacade {
       role: null,
       position: null,
       closestPosition: null,
-      closestDistanceMeters: null
+      closestDistanceMeters: null,
+      roundScore: 0,
+      totalScore: 0
     };
   }
 
@@ -673,14 +815,7 @@ export class GameRoomFacade {
 
   private isValidSettings(settings: GameSettings): boolean {
     return (
-      typeof settings.cityName === 'string' &&
-      settings.cityName.trim().length > 0 &&
-      Number.isFinite(settings.centerLat) &&
-      settings.centerLat >= -90 &&
-      settings.centerLat <= 90 &&
-      Number.isFinite(settings.centerLng) &&
-      settings.centerLng >= -180 &&
-      settings.centerLng <= 180 &&
+      SEARCH_RADIUS_OPTIONS.some((radius) => radius === settings.searchRadiusMeters) &&
       Number.isInteger(settings.hideSeconds) &&
       settings.hideSeconds >= 10 &&
       settings.hideSeconds <= 600 &&
@@ -692,6 +827,7 @@ export class GameRoomFacade {
 
   private clearRoomState(): void {
     this.stopTimer();
+    this.connectedPlayerIds.clear();
     this.roomState.set(null);
     this.players.set([]);
     this.localPlayer.set(null);

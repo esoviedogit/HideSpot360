@@ -12,4 +12,6 @@ export interface Player {
   position: GeoPosition | null;
   closestPosition: GeoPosition | null;
   closestDistanceMeters: number | null;
+  roundScore: number;
+  totalScore: number;
 }

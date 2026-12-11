@@ -16,9 +16,11 @@ describe('AppComponent', () => {
       'moveToImage',
       'setNavigationLocked',
       'findRandomImageNear',
+      'findNearestImageNear',
       'close'
     ]);
     viewerPort.open.and.returnValue(Promise.resolve());
+    viewerPort.findNearestImageNear.and.resolveTo(null);
     const realtimePort = jasmine.createSpyObj<RealtimeRoomPort>('RealtimeRoomPort', [
       'joinRoom',
       'leaveRoom',

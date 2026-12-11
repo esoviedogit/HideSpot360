@@ -11,12 +11,15 @@ import {
   Output,
   SimpleChanges,
   ViewChild,
+  effect,
   signal
 } from '@angular/core';
 import { PlatformService } from '../../../../core/services/platform.service';
 import { GamePhase } from '../../../game-room/domain/models/game-phase';
 import { GeoPosition } from '../../../game-room/domain/models/geo-position';
 import { PlayerRole } from '../../../game-room/domain/models/player-role';
+import { SearchZone } from '../../../game-room/domain/models/search-zone';
+import { calculateDistanceMeters } from '../../../../shared/domain/services/geospatial-distance';
 import { RadarMapFacade } from '../../application/radar-map.facade';
 import { PANORAMA_SEARCH_PORT } from '../../application/radar-map.tokens';
 import { ClosestApproach } from '../../domain/models/closest-approach';
@@ -27,7 +30,6 @@ import { MapillaryPanoramaSearchAdapter } from '../adapters/mapillary-panorama-s
 import { buildAvatarUrl } from '../../../../shared/domain/avatar';
 
 const DEFAULT_CENTER: GeoPosition = { lat: 7.8939, lng: -72.5078 };
-const SEARCH_AREA_RADIUS_METERS = 1500;
 
 @Component({
   selector: 'app-radar-map',
@@ -35,7 +37,7 @@ const SEARCH_AREA_RADIUS_METERS = 1500;
   imports: [CommonModule],
   host: {
     ngSkipHydration: 'true',
-    '[class.result-map]': "phase === 'FINISHED'"
+    '[class.result-map]': "phase === 'FINISHED' || phase === 'TURN_SUMMARY'"
   },
   templateUrl: './radar-map.component.html',
   styleUrl: './radar-map.component.scss',
@@ -56,6 +58,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.resizeObserver = undefined;
     this.map?.destroy();
     this.map = undefined;
+    this.mapReady.set(false);
     this.mapContainerElement = element;
     this.initializeMapIfReady();
   }
@@ -63,6 +66,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   @Input() phase: GamePhase = 'LOBBY';
   @Input() role: PlayerRole | null = null;
   @Input() center: GeoPosition = DEFAULT_CENTER;
+  @Input() activeSearchZone: SearchZone | null = null;
   @Input() players: RadarPlayerMarker[] = [];
   @Input() hidingSpot: GeoPosition | null = null;
   @Input() winnerRole: PlayerRole | null = null;
@@ -81,15 +85,26 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   private viewReady = false;
   private isInitializing = false;
   private destroyed = false;
+  private readonly mapReady = signal(false);
+  private readonly phaseState = signal<GamePhase>('LOBBY');
+  private readonly searchZoneState = signal<SearchZone | null>(null);
 
   constructor(
     private readonly radarMap: RadarMapFacade,
     private readonly platform: PlatformService,
     private readonly errorHandler: ErrorHandler
-  ) {}
+  ) {
+    effect(() => {
+      const phase = this.phaseState();
+      const zone = this.searchZoneState();
+      if (this.mapReady()) {
+        this.map?.setSearchZone(phase === 'SEEKING' ? zone : null);
+      }
+    });
+  }
 
   get isExpanded(): boolean {
-    return this.phase === 'FINISHED' || this.expanded();
+    return this.phase === 'FINISHED' || this.phase === 'TURN_SUMMARY' || this.expanded();
   }
 
   ngAfterViewInit(): void {
@@ -98,11 +113,14 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   ngOnChanges(_changes: SimpleChanges): void {
+    this.phaseState.set(this.phase);
+    this.searchZoneState.set(this.activeSearchZone);
     this.updateMap();
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
+    this.mapReady.set(false);
     this.resizeObserver?.disconnect();
     if (this.selectedPanoramaTimer) {
       clearTimeout(this.selectedPanoramaTimer);
@@ -159,6 +177,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
         this.resizeObserver = new ResizeObserver(() => this.map?.updateSize());
         this.resizeObserver.observe(container);
       }
+      this.mapReady.set(true);
       this.updateMap();
       this.scheduleMapResize();
     } catch (error: unknown) {
@@ -184,7 +203,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       return;
     }
 
-    const finished = this.phase === 'FINISHED';
+    const finished = this.phase === 'FINISHED' || this.phase === 'TURN_SUMMARY';
     const approaches: ClosestApproach[] = finished
       ? this.players.flatMap((player) => {
           if (
@@ -205,10 +224,6 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
         })
       : [];
     this.map.setPlayers(finished ? [] : this.players);
-    this.map.setSearchArea(
-      this.phase === 'SEEKING' && this.role === 'SEEKER' ? this.center : null,
-      SEARCH_AREA_RADIUS_METERS
-    );
     const hider = finished ? this.players.find((player) => player.role === 'HIDER') : undefined;
     this.map.setHidingSpot(
       finished ? this.hidingSpot : null,
@@ -220,6 +235,11 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   private async onLocationClicked(position: GeoPosition): Promise<void> {
     if (!this.canNavigate || this.isSearching()) {
+      return;
+    }
+
+    if (this.isSeekerOutsideSearchZone(position)) {
+      this.error.set('Busca dentro del perímetro marcado');
       return;
     }
 
@@ -236,6 +256,10 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
         position.lng,
         150
       );
+      if (this.isSeekerOutsideSearchZone(panorama)) {
+        this.error.set('No se encontró una imagen dentro del perímetro marcado.');
+        return;
+      }
       this.map?.setSelectedPanorama(panorama);
       this.selectedPanoramaTimer = setTimeout(() => {
         this.map?.setSelectedPanorama(null);
@@ -248,4 +272,22 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.isSearching.set(false);
     }
   }
+
+  private isSeekerOutsideSearchZone(position: GeoPosition): boolean {
+    if (
+      this.phase !== 'SEEKING' ||
+      this.role !== 'SEEKER' ||
+      !this.activeSearchZone
+    ) {
+      return false;
+    }
+    const zone = this.activeSearchZone;
+    return (
+      calculateDistanceMeters(position, {
+        lat: zone.centerLat,
+        lng: zone.centerLng
+      }) > zone.radiusMeters
+    );
+  }
+
 }

@@ -35,9 +35,9 @@
 }
 
 .radar-shell.results {
-  width: min(650px, calc(100vw - 40px));
-  height: min(54vh, 420px);
-  margin: 18px auto;
+  width: 100%;
+  height: min(38vh, 330px);
+  margin: 0;
   border-radius: 14px;
 }
 
@@ -116,9 +116,13 @@
     height: 185px;
   }
 
-  .radar-shell.expanded,
-  .radar-shell.results {
+  .radar-shell.expanded {
     width: calc(100vw - 20px);
     height: min(52vh, 390px);
+  }
+
+  .radar-shell.results {
+    width: 100%;
+    height: min(36vh, 300px);
   }
 }

@@ -3,6 +3,7 @@ import Feature from 'ol/Feature';
 import OlMap from 'ol/Map';
 import View from 'ol/View';
 import { Circle as CircleGeometry, LineString, Point } from 'ol/geom';
+import Polygon, { fromCircle } from 'ol/geom/Polygon';
 import TileLayer from 'ol/layer/Tile';
 import VectorLayer from 'ol/layer/Vector';
 import { Style, Fill, Stroke, Circle as CircleStyle, Text, Icon } from 'ol/style';
@@ -10,6 +11,7 @@ import OSM from 'ol/source/OSM';
 import VectorSource from 'ol/source/Vector';
 import { buildAvatarUrl, DEFAULT_AVATAR_STYLE } from '../../../../shared/domain/avatar';
 import { GeoPosition } from '../../../game-room/domain/models/geo-position';
+import { SearchZone } from '../../../game-room/domain/models/search-zone';
 import { ClosestApproach } from '../../domain/models/closest-approach';
 import { RadarPlayerMarker } from '../../domain/models/radar-player-marker';
 import { RadarMapPort } from '../../domain/ports/radar-map.port';
@@ -23,6 +25,9 @@ export class OpenLayersMapAdapter implements RadarMapPort {
   private readonly selectedPanoramaSource = new VectorSource();
   private readonly avatarIcons = new Map<string, Icon>();
   private locationHandler?: (position: GeoPosition) => void;
+  private activeSearchZoneSignature: string | null = null;
+  private searchZoneGeometry?: Polygon;
+  private fittedSearchZone: string | null = null;
 
   initialize(
     container: HTMLElement,
@@ -42,7 +47,11 @@ export class OpenLayersMapAdapter implements RadarMapPort {
           source: this.searchAreaSource,
           style: new Style({
             fill: new Fill({ color: 'rgba(80, 155, 255, 0.16)' }),
-            stroke: new Stroke({ color: 'rgba(104, 178, 255, 0.85)', width: 2 })
+            stroke: new Stroke({
+              color: 'rgba(104, 178, 255, 0.9)',
+              width: 2,
+              lineDash: [8, 6]
+            })
           })
         }),
         new VectorLayer({
@@ -139,15 +148,35 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     );
   }
 
-  setSearchArea(center: GeoPosition | null, radiusMeters: number): void {
-    this.searchAreaSource.clear();
-    if (center) {
-      this.searchAreaSource.addFeature(
-        new Feature(
-          new CircleGeometry(fromLonLat([center.lng, center.lat]), radiusMeters)
-        )
-      );
+  setSearchZone(zone: SearchZone | null): void {
+    const signature = zone
+      ? `${zone.centerLat}:${zone.centerLng}:${zone.radiusMeters}`
+      : null;
+    if (signature === this.activeSearchZoneSignature) {
+      return;
     }
+
+    this.activeSearchZoneSignature = signature;
+    this.searchAreaSource.clear();
+    if (!zone) {
+      this.searchZoneGeometry = undefined;
+      this.fittedSearchZone = null;
+      return;
+    }
+
+    const latitudeRadians = (zone.centerLat * Math.PI) / 180;
+    const mercatorRadius =
+      zone.radiusMeters / Math.max(Math.cos(latitudeRadians), 0.01);
+    const circlePolygon = fromCircle(
+      new CircleGeometry(
+        fromLonLat([zone.centerLng, zone.centerLat]),
+        mercatorRadius
+      ),
+      128
+    );
+    this.searchZoneGeometry = circlePolygon;
+    this.searchAreaSource.addFeature(new Feature(circlePolygon));
+    this.fitSearchZoneIfNeeded();
   }
 
   setHidingSpot(
@@ -215,6 +244,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
 
   updateSize(): void {
     this.map?.updateSize();
+    this.fitSearchZoneIfNeeded();
   }
 
   destroy(): void {
@@ -227,6 +257,32 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.closestApproachSource.clear();
     this.selectedPanoramaSource.clear();
     this.avatarIcons.clear();
+    this.activeSearchZoneSignature = null;
+    this.searchZoneGeometry = undefined;
+    this.fittedSearchZone = null;
+  }
+
+  private fitSearchZoneIfNeeded(): void {
+    if (
+      !this.map ||
+      !this.searchZoneGeometry ||
+      !this.activeSearchZoneSignature ||
+      this.activeSearchZoneSignature === this.fittedSearchZone
+    ) {
+      return;
+    }
+
+    const size = this.map.getSize();
+    if (!size || size[0] <= 0 || size[1] <= 0) {
+      return;
+    }
+    this.map.getView().fit(this.searchZoneGeometry.getExtent(), {
+      padding: [24, 24, 24, 24],
+      maxZoom: 16,
+      duration: 500,
+      size
+    });
+    this.fittedSearchZone = this.activeSearchZoneSignature;
   }
 
   private avatarMarkerStyle(

@@ -100,16 +100,16 @@
           }
         </div>
 
-        <label class="field-label" for="city">Ciudad</label>
+        <label class="field-label" for="searchRadius">Radio de búsqueda</label>
         <select
-          id="city"
+          id="searchRadius"
           class="text-field"
-          name="city"
-          [(ngModel)]="selectedCity"
+          name="searchRadius"
+          [(ngModel)]="searchRadiusMeters"
           (ngModelChange)="onSettingsChanged()"
         >
-          @for (city of cities; track city.name) {
-            <option [ngValue]="city">{{ city.name }}</option>
+          @for (radius of searchRadiusOptions; track radius) {
+            <option [ngValue]="radius">{{ radius }} m</option>
           }
         </select>
 
@@ -145,7 +145,7 @@
         </div>
       </section>
     } @else {
-      <p class="guest-hint">El anfitrión elegirá la ciudad y la duración de la partida.</p>
+      <p class="guest-hint">El anfitrión elegirá el radio de búsqueda y la duración de la partida.</p>
     }
 
     @if (gameRoom.roomState()) {
@@ -155,7 +155,7 @@
           <span class="player-count">{{ gameRoom.players().length }}</span>
         </div>
         <ul class="player-list">
-          @for (player of gameRoom.players(); track player.id) {
+          @for (player of gameRoom.rankedPlayers(); track player.id; let rank = $index) {
             <li>
               <img
                 class="connected-avatar"
@@ -164,6 +164,9 @@
               />
               <span class="online-dot"></span>
               <span>{{ player.nickname }}</span>
+              <span class="host-badge" [title]="'Puntaje acumulado: ' + player.totalScore">
+                #{{ rank + 1 }} · {{ player.totalScore }} pts
+              </span>
               @if (player.isHost) {
                 <span class="host-badge">ANFITRIÓN</span>
               }
@@ -179,6 +182,13 @@
             (click)="gameRoom.startGame()"
           >
             Iniciar partida
+          </button>
+          <button
+            class="primary-button"
+            type="button"
+            (click)="gameRoom.resetScores()"
+          >
+            Reiniciar marcadores
           </button>
           @if (gameRoom.players().length < 2) {
             <p class="helper-text">Esperando al menos otro jugador…</p>

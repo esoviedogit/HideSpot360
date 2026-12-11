@@ -3,6 +3,7 @@ import { PlatformService } from '../../../../core/services/platform.service';
 import { StreetViewerFacade } from '../../application/use-cases/street-viewer.facade';
 import { STREET_VIEWER_PORT } from '../../application/use-cases/street-viewer.tokens';
 import { PlayerPosition } from '../../domain/models/player-position';
+import { SearchZone } from '../../../game-room/domain/models/search-zone';
 import { MapillaryStreetViewerAdapter } from '../adapters/mapillary-street-viewer.adapter';
 
 const DEFAULT_LOCATION = { lat: 7.8939, lng: -72.5078 };
@@ -24,6 +25,8 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   @Input() initialImageId?: string;
   @Input() initialLocation: Pick<PlayerPosition, 'lat' | 'lng'> = DEFAULT_LOCATION;
   @Input() targetPosition: PlayerPosition | null = null;
+  @Input() seekerSearchZone: SearchZone | null = null;
+  @Input() seekerTurnIndex = 0;
   @Input() navigationLocked = false;
 
   @Output() positionChanged = new EventEmitter<PlayerPosition>();
@@ -31,6 +34,8 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   private viewerInitialized = false;
   private viewerLocation = DEFAULT_LOCATION;
   private locationUpdates = Promise.resolve();
+  private lastTeleportKey: string | null = null;
+  private teleportGeneration = 0;
 
   constructor(
     private readonly streetViewer: StreetViewerFacade,
@@ -39,7 +44,19 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   ) {}
 
   ngOnChanges(changes: SimpleChanges): void {
+    if (changes['seekerSearchZone'] && !this.seekerSearchZone) {
+      this.teleportGeneration += 1;
+    }
+
     if (
+      this.viewReady &&
+      this.viewerInitialized &&
+      this.platform.isBrowser() &&
+      (changes['seekerSearchZone'] || changes['seekerTurnIndex']) &&
+      this.seekerSearchZone
+    ) {
+      void this.teleportToSearchZone(this.seekerSearchZone, this.seekerTurnIndex);
+    } else if (
       this.viewReady &&
       this.viewerInitialized &&
       this.platform.isBrowser() &&
@@ -79,6 +96,13 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
       .then(async () => {
         this.viewerInitialized = true;
         this.streetViewer.setNavigationLocked(this.navigationLocked);
+        if (this.seekerSearchZone) {
+          await this.teleportToSearchZone(
+            this.seekerSearchZone,
+            this.seekerTurnIndex
+          );
+          return;
+        }
         if (this.targetPosition?.imageId) {
           await this.moveToTargetImage();
           return;
@@ -125,6 +149,64 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
         await this.streetViewer.moveToImage(imageId);
       } catch (error: unknown) {
         this.errorHandler.handleError(error);
+      }
+    });
+    await this.locationUpdates;
+  }
+
+  private async teleportToSearchZone(zone: SearchZone, turnIndex: number): Promise<void> {
+    const searchKey = `${turnIndex}:${zone.centerLat}:${zone.centerLng}:${zone.radiusMeters}`;
+    if (searchKey === this.lastTeleportKey) {
+      return;
+    }
+    this.lastTeleportKey = searchKey;
+    const generation = ++this.teleportGeneration;
+    const initialRadius = Math.min(300, zone.radiusMeters);
+    const expandedRadius = zone.radiusMeters * 1.5;
+
+    this.locationUpdates = this.locationUpdates.then(async () => {
+      try {
+        let image = await this.streetViewer.findNearestImageNear(
+          zone.centerLat,
+          zone.centerLng,
+          initialRadius
+        );
+        if (
+          generation !== this.teleportGeneration ||
+          this.seekerSearchZone !== zone ||
+          this.seekerTurnIndex !== turnIndex
+        ) {
+          return;
+        }
+        if (!image) {
+          image = await this.streetViewer.findNearestImageNear(
+            zone.centerLat,
+            zone.centerLng,
+            expandedRadius
+          );
+        }
+        if (!image) {
+          throw new Error('No se encontró una imagen de Mapillary en la zona de búsqueda.');
+        }
+        if (
+          generation !== this.teleportGeneration ||
+          this.seekerSearchZone !== zone ||
+          this.seekerTurnIndex !== turnIndex
+        ) {
+          return;
+        }
+
+        await this.streetViewer.moveToImage(image.imageId);
+        if (generation !== this.teleportGeneration) {
+          return;
+        }
+        const position = { ...image, bearing: 0 };
+        this.viewerLocation = { lat: position.lat, lng: position.lng };
+        this.positionChanged.emit(position);
+      } catch (error: unknown) {
+        if (generation === this.teleportGeneration) {
+          this.errorHandler.handleError(error);
+        }
       }
     });
     await this.locationUpdates;

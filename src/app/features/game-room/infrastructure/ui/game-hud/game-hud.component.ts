@@ -1,10 +1,12 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, EventEmitter, Output } from '@angular/core';
+import { Component, computed, EventEmitter, Output, signal } from '@angular/core';
 import { GeoPosition } from '../../../domain/models/geo-position';
 import { RadarMapComponent } from '../../../../radar-map/infrastructure/ui/radar-map.component';
 import { RadarPlayerMarker } from '../../../../radar-map/domain/models/radar-player-marker';
 import { PanoramaLocation } from '../../../../radar-map/domain/models/panorama-location';
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
+import { Player } from '../../../domain/models/player';
+import { buildAvatarUrl } from '../../../../../shared/domain/avatar';
 
 @Component({
   selector: 'app-game-hud',
@@ -15,10 +17,37 @@ import { GameRoomFacade } from '../../../application/use-cases/game-room.facade'
 export class GameHudComponent {
   @Output() readonly mapLocationSelected = new EventEmitter<PanoramaLocation>();
 
+  readonly isRankingExpanded = signal(true);
+  readonly podiumPlayers = computed(() => this.gameRoom.rankedPlayers().slice(0, 3));
+  readonly turnSummaryPlayers = computed(() =>
+    [...this.gameRoom.players()].sort(
+      (first, second) =>
+        second.roundScore - first.roundScore ||
+        second.totalScore - first.totalScore ||
+        first.nickname.localeCompare(second.nickname)
+    )
+  );
+  readonly currentHiderName = computed(() => {
+    const hiderId = this.gameRoom.roomState()?.hiderId;
+    return this.gameRoom.players().find((player) => player.id === hiderId)?.nickname ?? '—';
+  });
+  readonly turnProgress = computed(() => {
+    const state = this.gameRoom.roomState();
+    if (!state || (state.phase !== 'HIDING' && state.phase !== 'SEEKING')) {
+      return '';
+    }
+    return `Turno ${state.currentTurnIndex + 1} de ${state.turnQueue.length} • Se esconde: ${this.currentHiderName()}`;
+  });
+  readonly hidingBanner = computed(() =>
+    this.gameRoom.localRole() === 'HIDER'
+      ? '¡ES TU TURNO DE ESCONDERTE!'
+      : `Esperando a que ${this.currentHiderName()} se esconda...`
+  );
+
   readonly radarCenter = computed(() => {
-    const settings = this.gameRoom.roomState()?.settings;
-    return settings
-      ? { lat: settings.centerLat, lng: settings.centerLng }
+    const zone = this.gameRoom.roomState()?.activeSearchZone;
+    return zone
+      ? { lat: zone.centerLat, lng: zone.centerLng }
       : { lat: 7.8939, lng: -72.5078 };
   });
   readonly radarPlayers = computed<RadarPlayerMarker[]>(() => {
@@ -58,8 +87,10 @@ export class GameHudComponent {
         return 'Tiempo para esconderse';
       case 'SEEKING':
         return '¡A buscar!';
+      case 'TURN_SUMMARY':
+        return 'Resumen del turno';
       case 'FINISHED':
-        return 'Partida finalizada';
+        return 'Ronda completa';
       default:
         return '';
     }
@@ -68,7 +99,7 @@ export class GameHudComponent {
   readonly winnerMessage = computed(() => {
     const state = this.gameRoom.roomState();
     if (!state?.winnerRole) {
-      return 'La partida terminó.';
+      return 'Turno completado.';
     }
     const winner = this.gameRoom.players().find((player) => player.id === state.winnerId);
     return state.winnerRole === 'SEEKER'
@@ -78,8 +109,16 @@ export class GameHudComponent {
 
   constructor(readonly gameRoom: GameRoomFacade) {}
 
+  avatarUrl(player: Player): string {
+    return buildAvatarUrl(player.avatarStyle, player.avatarSeed || player.nickname);
+  }
+
   onMapLocationSelected(position: PanoramaLocation): void {
     this.mapLocationSelected.emit(position);
+  }
+
+  toggleRankingPanel(): void {
+    this.isRankingExpanded.update((expanded) => !expanded);
   }
 
   formatTime(totalSeconds: number): string {

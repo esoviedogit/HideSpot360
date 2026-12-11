@@ -24,6 +24,14 @@ export class StreetViewerFacade {
     return this.viewer.moveToImage(imageId);
   }
 
+  findNearestImageNear(
+    lat: number,
+    lng: number,
+    radiusMeters: number
+  ): Promise<PlayerPosition | null> {
+    return this.viewer.findNearestImageNear(lat, lng, radiusMeters);
+  }
+
   setNavigationLocked(locked: boolean): void {
     this.viewer.setNavigationLocked(locked);
   }

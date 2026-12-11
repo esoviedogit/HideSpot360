@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@angular/core';
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_CONFIG, SupabaseConfig } from '../../../../core/config/supabase-config';
 import { GamePhase } from '../../domain/models/game-phase';
-import { GameSettings } from '../../domain/models/game-settings';
+import { GameSettings, SEARCH_RADIUS_OPTIONS } from '../../domain/models/game-settings';
 import { GeoPosition } from '../../domain/models/geo-position';
 import { Player } from '../../domain/models/player';
 import { PlayerRole } from '../../domain/models/player-role';
@@ -13,6 +13,7 @@ import {
   RoomSnapshot
 } from '../../domain/ports/realtime-room.port';
 import { RoomState } from '../../domain/models/room-state';
+import { SearchZone } from '../../domain/models/search-zone';
 import { AVATAR_STYLES, AvatarStyle } from '../../../../shared/domain/avatar';
 
 interface RoomPresencePayload {
@@ -20,7 +21,7 @@ interface RoomPresencePayload {
   player?: unknown;
 }
 
-const GAME_PHASES: GamePhase[] = ['LOBBY', 'HIDING', 'SEEKING', 'FINISHED'];
+const GAME_PHASES: GamePhase[] = ['LOBBY', 'HIDING', 'SEEKING', 'TURN_SUMMARY', 'FINISHED'];
 const PLAYER_ROLES: PlayerRole[] = ['HIDER', 'SEEKER'];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -43,7 +44,13 @@ function isPlayer(value: unknown): value is Player {
     (value['position'] === null || isGeoPosition(value['position'])) &&
     (value['closestPosition'] === null || isGeoPosition(value['closestPosition'])) &&
     (value['closestDistanceMeters'] === null ||
-      typeof value['closestDistanceMeters'] === 'number')
+      typeof value['closestDistanceMeters'] === 'number') &&
+    typeof value['roundScore'] === 'number' &&
+    Number.isFinite(value['roundScore']) &&
+    value['roundScore'] >= 0 &&
+    typeof value['totalScore'] === 'number' &&
+    Number.isFinite(value['totalScore']) &&
+    value['totalScore'] >= 0
   );
 }
 
@@ -62,11 +69,26 @@ function isGeoPosition(value: unknown): value is GeoPosition {
 function isGameSettings(value: unknown): value is GameSettings {
   return (
     isRecord(value) &&
-    typeof value['cityName'] === 'string' &&
-    typeof value['centerLat'] === 'number' &&
-    typeof value['centerLng'] === 'number' &&
+    SEARCH_RADIUS_OPTIONS.some((radius) => radius === value['searchRadiusMeters']) &&
     typeof value['hideSeconds'] === 'number' &&
     typeof value['seekSeconds'] === 'number'
+  );
+}
+
+function isSearchZone(value: unknown): value is SearchZone {
+  return (
+    isRecord(value) &&
+    typeof value['centerLat'] === 'number' &&
+    Number.isFinite(value['centerLat']) &&
+    value['centerLat'] >= -90 &&
+    value['centerLat'] <= 90 &&
+    typeof value['centerLng'] === 'number' &&
+    Number.isFinite(value['centerLng']) &&
+    value['centerLng'] >= -180 &&
+    value['centerLng'] <= 180 &&
+    typeof value['radiusMeters'] === 'number' &&
+    Number.isFinite(value['radiusMeters']) &&
+    value['radiusMeters'] > 0
   );
 }
 
@@ -82,6 +104,11 @@ function isRoomState(value: unknown): value is RoomState {
     isGameSettings(value['settings']) &&
     Array.isArray(value['players']) &&
     value['players'].every(isPlayer) &&
+    Array.isArray(value['turnQueue']) &&
+    value['turnQueue'].every((playerId) => typeof playerId === 'string') &&
+    Number.isInteger(value['currentTurnIndex']) &&
+    Number(value['currentTurnIndex']) >= 0 &&
+    (value['activeSearchZone'] === null || isSearchZone(value['activeSearchZone'])) &&
     (value['hidingSpot'] === null || isGeoPosition(value['hidingSpot'])) &&
     (value['hiderId'] === null || typeof value['hiderId'] === 'string') &&
     (value['winnerId'] === null || typeof value['winnerId'] === 'string') &&
@@ -113,13 +140,13 @@ function isPlayerMove(value: unknown): value is PlayerMove {
 }
 
 export function sanitizeRoomStateForBroadcast(state: RoomState): RoomState {
+  const isActiveGame = state.phase === 'HIDING' || state.phase === 'SEEKING';
   return {
     ...state,
-    hidingSpot: state.phase === 'FINISHED' ? state.hidingSpot : null,
+    hidingSpot: isActiveGame ? null : state.hidingSpot,
     players:
-      state.phase === 'FINISHED'
-        ? state.players
-        : state.players.map((player) =>
+      isActiveGame
+        ? state.players.map((player) =>
             player.role === 'HIDER'
               ? {
                   ...player,
@@ -129,6 +156,7 @@ export function sanitizeRoomStateForBroadcast(state: RoomState): RoomState {
                 }
               : player
           )
+        : state.players
   };
 }
 

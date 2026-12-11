@@ -1,6 +1,8 @@
 <app-street-viewer
   [initialLocation]="mapLocation()"
   [targetPosition]="targetPosition()"
+  [seekerSearchZone]="gameRoom.activeSeekerSearchZone()"
+  [seekerTurnIndex]="gameRoom.roomState()?.currentTurnIndex ?? 0"
   [navigationLocked]="navigationLocked()"
   (positionChanged)="onPlayerMove($event)"
 />

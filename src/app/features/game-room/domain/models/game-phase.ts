@@ -1,1 +1,1 @@
-export type GamePhase = 'LOBBY' | 'HIDING' | 'SEEKING' | 'FINISHED';
+export type GamePhase = 'LOBBY' | 'HIDING' | 'SEEKING' | 'TURN_SUMMARY' | 'FINISHED';

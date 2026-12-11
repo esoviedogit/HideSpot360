@@ -2,11 +2,11 @@
   <section
     class="radar-shell"
     [class.expanded]="isExpanded"
-    [class.results]="phase === 'FINISHED'"
+    [class.results]="phase === 'FINISHED' || phase === 'TURN_SUMMARY'"
     aria-label="Mapa de juego"
   >
     <div #mapContainer class="map-container"></div>
-    @if (phase !== 'FINISHED') {
+    @if (phase !== 'FINISHED' && phase !== 'TURN_SUMMARY') {
       <button
         class="expand-button"
         type="button"
@@ -22,9 +22,13 @@
       <div class="map-message error" role="alert">{{ error() }}</div>
     }
     @if (canNavigate && phase !== 'FINISHED') {
-      <span class="map-hint">Toca una calle para saltar a una panorámica</span>
+      <span class="map-hint">
+        {{ role === 'HIDER'
+          ? 'Explora todo el mapa y toca una calle para esconderte.'
+          : 'Toca una calle dentro del perímetro para buscar.' }}
+      </span>
     }
-    @if (phase === 'FINISHED') {
+    @if (phase === 'FINISHED' || phase === 'TURN_SUMMARY') {
       <span class="map-hint result-hint">Escondite y acercamiento de los buscadores</span>
     }
   </section>

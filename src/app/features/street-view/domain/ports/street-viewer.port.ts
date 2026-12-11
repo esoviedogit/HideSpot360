@@ -11,5 +11,10 @@ export interface StreetViewerPort {
   moveToImage(imageId: string): Promise<void>;
   setNavigationLocked(locked: boolean): void;
   findRandomImageNear(lat: number, lng: number): Promise<string>;
+  findNearestImageNear(
+    lat: number,
+    lng: number,
+    radiusMeters: number
+  ): Promise<PlayerPosition | null>;
   close(): void;
 }
