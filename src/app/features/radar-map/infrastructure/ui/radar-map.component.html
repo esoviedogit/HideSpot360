@@ -1,25 +1,42 @@
-@if (phase !== 'LOBBY') {
-  <section
-    class="radar-shell"
-    [class.expanded]="isExpanded"
-    [class.results]="phase === 'FINISHED' || phase === 'TURN_SUMMARY'"
-    aria-label="Mapa de juego"
-  >
+<section
+  class="radar-shell"
+  [class.expanded]="isExpanded"
+  [class.results]="phase === 'FINISHED' || phase === 'TURN_SUMMARY'"
+  aria-label="Mapa de juego"
+>
     <div #mapContainer class="map-container"></div>
     @if (phase !== 'FINISHED' && phase !== 'TURN_SUMMARY') {
-      <button
-        class="expand-button"
-        type="button"
-        [attr.aria-label]="isExpanded ? 'Contraer mapa' : 'Expandir mapa'"
-        (click)="toggleExpanded()"
-      >
-        {{ isExpanded ? '−' : '+' }}
-      </button>
+      <div class="map-actions">
+        <button
+          class="map-action-button"
+          type="button"
+          title="Centrar en zona de búsqueda"
+          [attr.aria-label]="'Centrar en zona de búsqueda'"
+          (click)="recenterView()"
+        >
+          🎯
+        </button>
+        <button
+          class="expand-button"
+          type="button"
+          [attr.aria-label]="isExpanded ? 'Contraer mapa' : 'Expandir mapa'"
+          (click)="toggleExpanded()"
+        >
+          {{ isExpanded ? '−' : '+' }}
+        </button>
+      </div>
     }
     @if (isSearching()) {
       <div class="map-message">Buscando panorámica 360°…</div>
     } @else if (error()) {
-      <div class="map-message error" role="alert">{{ error() }}</div>
+      <div class="map-message error" role="alert">
+        <span>{{ error() }}</span>
+        @if (error() === 'Busca dentro del perímetro marcado') {
+          <button type="button" class="perimeter-link" (click)="recenterView()">
+            Ir al perímetro
+          </button>
+        }
+      </div>
     }
     @if (canNavigate && phase !== 'FINISHED') {
       <span class="map-hint">
@@ -31,5 +48,4 @@
     @if (phase === 'FINISHED' || phase === 'TURN_SUMMARY') {
       <span class="map-hint result-hint">Escondite y acercamiento de los buscadores</span>
     }
-  </section>
-}
+</section>

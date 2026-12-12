@@ -1,5 +1,10 @@
 <app-street-viewer
-  [initialLocation]="mapLocation()"
+  [hiderStartLocation]="hiderStartLocation()"
+  [hidingTurnIndex]="
+    gameRoom.phase() === 'HIDING' && gameRoom.localRole() === 'HIDER'
+      ? gameRoom.roomState()?.currentTurnIndex ?? null
+      : null
+  "
   [targetPosition]="targetPosition()"
   [seekerSearchZone]="gameRoom.activeSeekerSearchZone()"
   [seekerTurnIndex]="gameRoom.roomState()?.currentTurnIndex ?? 0"
@@ -7,5 +12,7 @@
   (positionChanged)="onPlayerMove($event)"
 />
 <app-lobby />
-<app-game-hud (mapLocationSelected)="onMapLocationSelected($event)" />
+<app-game-hud
+  (mapLocationSelected)="onMapLocationSelected($event)"
+/>
 <router-outlet />

@@ -2,11 +2,12 @@ import { AfterViewInit, Component, ElementRef, ErrorHandler, EventEmitter, Input
 import { PlatformService } from '../../../../core/services/platform.service';
 import { StreetViewerFacade } from '../../application/use-cases/street-viewer.facade';
 import { STREET_VIEWER_PORT } from '../../application/use-cases/street-viewer.tokens';
-import { PlayerPosition } from '../../domain/models/player-position';
+import { InitialLocationService } from '../../application/use-cases/initial-location.service';
+import type { PlayerPosition } from '../../domain/models/player-position';
 import { SearchZone } from '../../../game-room/domain/models/search-zone';
+import { DEFAULT_START_LOCATION_SELECTION } from '../../../../shared/domain/start-location';
+import type { StartLocationSelection } from '../../../../shared/domain/start-location';
 import { MapillaryStreetViewerAdapter } from '../adapters/mapillary-street-viewer.adapter';
-
-const DEFAULT_LOCATION = { lat: 7.1259, lng: -73.11895 };
 
 @Component({
   selector: 'app-street-viewer',
@@ -16,6 +17,7 @@ const DEFAULT_LOCATION = { lat: 7.1259, lng: -73.11895 };
   styleUrl: './street-viewer.component.scss',
   providers: [
     StreetViewerFacade,
+    InitialLocationService,
     { provide: STREET_VIEWER_PORT, useClass: MapillaryStreetViewerAdapter }
   ]
 })
@@ -23,7 +25,10 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   @ViewChild('mlyContainer', { static: true }) container!: ElementRef<HTMLDivElement>;
 
   @Input() initialImageId?: string;
-  @Input() initialLocation: Pick<PlayerPosition, 'lat' | 'lng'> = DEFAULT_LOCATION;
+  @Input() initialLocation: Pick<PlayerPosition, 'lat' | 'lng'> | null = null;
+  @Input() hiderStartLocation: StartLocationSelection =
+    DEFAULT_START_LOCATION_SELECTION;
+  @Input() hidingTurnIndex: number | null = null;
   @Input() targetPosition: PlayerPosition | null = null;
   @Input() seekerSearchZone: SearchZone | null = null;
   @Input() seekerTurnIndex = 0;
@@ -32,13 +37,15 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   @Output() positionChanged = new EventEmitter<PlayerPosition>();
   private viewReady = false;
   private viewerInitialized = false;
-  private viewerLocation = DEFAULT_LOCATION;
+  private viewerLocation: Pick<PlayerPosition, 'lat' | 'lng'> | null = null;
   private locationUpdates = Promise.resolve();
   private lastTeleportKey: string | null = null;
+  private lastHidingStartKey: string | null = null;
   private teleportGeneration = 0;
 
   constructor(
     private readonly streetViewer: StreetViewerFacade,
+    private readonly initialLocationService: InitialLocationService,
     private readonly platform: PlatformService,
     private readonly errorHandler: ErrorHandler
   ) {}
@@ -56,6 +63,14 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
       this.seekerSearchZone
     ) {
       void this.teleportToSearchZone(this.seekerSearchZone, this.seekerTurnIndex);
+    } else if (
+      this.viewReady &&
+      this.viewerInitialized &&
+      this.platform.isBrowser() &&
+      changes['hidingTurnIndex'] &&
+      this.hidingTurnIndex !== null
+    ) {
+      void this.moveToHidingStartLocation(this.hidingTurnIndex);
     } else if (
       this.viewReady &&
       this.viewerInitialized &&
@@ -84,34 +99,9 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
       return;
     }
 
-    const openedLocation = this.initialLocation;
-    this.viewerLocation = openedLocation;
-    void this.streetViewer
-      .open(
-        this.container.nativeElement,
-        this.initialImageId,
-        (position) => this.positionChanged.emit(position),
-        openedLocation
-      )
-      .then(async () => {
-        this.viewerInitialized = true;
-        this.streetViewer.setNavigationLocked(this.navigationLocked);
-        if (this.seekerSearchZone) {
-          await this.teleportToSearchZone(
-            this.seekerSearchZone,
-            this.seekerTurnIndex
-          );
-          return;
-        }
-        if (this.targetPosition?.imageId) {
-          await this.moveToTargetImage();
-          return;
-        }
-        if (this.hasLocationChanged()) {
-          await this.moveToInputLocation();
-        }
-      })
-      .catch((error: unknown) => this.errorHandler.handleError(error));
+    void this.initializeViewer().catch((error: unknown) =>
+      this.errorHandler.handleError(error)
+    );
   }
 
   ngOnDestroy(): void {
@@ -119,13 +109,52 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
   }
 
   private hasLocationChanged(): boolean {
+    if (!this.initialLocation || !this.viewerLocation) {
+      return false;
+    }
     return (
       this.initialLocation.lat !== this.viewerLocation.lat ||
       this.initialLocation.lng !== this.viewerLocation.lng
     );
   }
 
+  private async initializeViewer(): Promise<void> {
+    let imageId = this.initialImageId;
+    let location = this.initialLocation;
+    if (!imageId) {
+      const position = location
+        ? await this.initialLocationService.resolveNearLocation(location)
+        : await this.initialLocationService.resolveInitialLocation();
+      imageId = position.imageId;
+      location = { lat: position.lat, lng: position.lng };
+    }
+    this.viewerLocation = location;
+
+    await this.streetViewer.open(
+      this.container.nativeElement,
+      imageId,
+      (position) => this.positionChanged.emit(position),
+      location ?? undefined
+    );
+    this.viewerInitialized = true;
+    this.streetViewer.setNavigationLocked(this.navigationLocked);
+    if (this.seekerSearchZone) {
+      await this.teleportToSearchZone(this.seekerSearchZone, this.seekerTurnIndex);
+      return;
+    }
+    if (this.targetPosition?.imageId) {
+      await this.moveToTargetImage();
+      return;
+    }
+    if (this.hidingTurnIndex !== null) {
+      await this.moveToHidingStartLocation(this.hidingTurnIndex);
+    }
+  }
+
   private async moveToInputLocation(): Promise<void> {
+    if (!this.initialLocation) {
+      return;
+    }
     const location = { ...this.initialLocation };
     this.viewerLocation = location;
     this.locationUpdates = this.locationUpdates.then(async () => {
@@ -133,6 +162,43 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
         await this.streetViewer.moveToLocation(location.lat, location.lng);
       } catch (error: unknown) {
         this.errorHandler.handleError(error);
+      }
+    });
+    await this.locationUpdates;
+  }
+
+  private async moveToHidingStartLocation(turnIndex: number): Promise<void> {
+    const selection = this.hiderStartLocation;
+    const startKey = [
+      turnIndex,
+      selection.mode,
+      selection.countryCode ?? '',
+      selection.searchLocation?.lat ?? '',
+      selection.searchLocation?.lng ?? '',
+      selection.hostLocation?.lat ?? '',
+      selection.hostLocation?.lng ?? ''
+    ].join(':');
+    if (startKey === this.lastHidingStartKey) {
+      return;
+    }
+    this.lastHidingStartKey = startKey;
+
+    this.locationUpdates = this.locationUpdates.then(async () => {
+      try {
+        const position = await this.initialLocationService.resolveStartLocation(selection);
+        if (this.hidingTurnIndex !== turnIndex) {
+          return;
+        }
+        await this.streetViewer.moveToImage(position.imageId);
+        if (this.hidingTurnIndex !== turnIndex) {
+          return;
+        }
+        this.viewerLocation = { lat: position.lat, lng: position.lng };
+        this.positionChanged.emit({ ...position, bearing: 0 });
+      } catch (error: unknown) {
+        if (this.hidingTurnIndex === turnIndex) {
+          this.errorHandler.handleError(error);
+        }
       }
     });
     await this.locationUpdates;

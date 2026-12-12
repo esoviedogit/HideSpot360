@@ -21,6 +21,8 @@ import { RadarMapPort } from '../../domain/ports/radar-map.port';
 import { selectNumberedPathNodes } from '../../domain/services/numbered-path-nodes';
 
 export class OpenLayersMapAdapter implements RadarMapPort {
+  private static readonly DEFAULT_CENTER: GeoPosition = { lat: 20, lng: 0 };
+
   private map?: OlMap;
   private readonly playersSource = new VectorSource();
   private readonly searchAreaSource = new VectorSource();
@@ -30,6 +32,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
   private readonly spottedHiderSource = new VectorSource();
   private readonly highlightedPathSource = new VectorSource();
   private readonly avatarIcons = new Map<string, Icon>();
+  private readonly avatarCanvasCache = new Map<string, Promise<HTMLCanvasElement>>();
   private locationHandler?: (position: GeoPosition) => void;
   private captureHandler?: () => void;
   private spottedPulseFrame?: number;
@@ -44,7 +47,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
 
   initialize(
     container: HTMLElement,
-    center: GeoPosition,
+    center: GeoPosition | null,
     onLocationSelected: (position: GeoPosition) => void,
     onCaptureRequested: () => void
   ): void {
@@ -54,6 +57,9 @@ export class OpenLayersMapAdapter implements RadarMapPort {
 
     this.locationHandler = onLocationSelected;
     this.captureHandler = onCaptureRequested;
+    const initialCenter = this.isValidCenter(center)
+      ? center
+      : OpenLayersMapAdapter.DEFAULT_CENTER;
     const map = new OlMap({
       target: container,
       layers: [
@@ -212,18 +218,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
               feature.get('avatarUrl') ??
                 buildAvatarUrl(DEFAULT_AVATAR_STYLE, String(feature.get('label') ?? 'hider'))
             );
-            let icon = this.avatarIcons.get(avatarUrl);
-            if (!icon) {
-              icon = new Icon({
-                src: avatarUrl,
-                crossOrigin: 'anonymous',
-                scale: 0.34,
-                anchor: [0.5, 0.5],
-                anchorXUnits: 'fraction',
-                anchorYUnits: 'fraction'
-              });
-              this.avatarIcons.set(avatarUrl, icon);
-            }
+            const icon = this.createAvatarPinIcon(avatarUrl, '#50dfaa');
             const pulseRadius = 19 + 4 * (0.5 + 0.5 * Math.sin(Date.now() / 220));
             return [
               new Style({
@@ -249,11 +244,15 @@ export class OpenLayersMapAdapter implements RadarMapPort {
         })
       ],
       view: new View({
-        center: fromLonLat([center.lng, center.lat]),
-        zoom: 15
+        center: fromLonLat([initialCenter.lng, initialCenter.lat]),
+        zoom: this.isValidCenter(center) ? 15 : 2
       })
     });
     this.map = map;
+    requestAnimationFrame(() => {
+      map.updateSize();
+      requestAnimationFrame(() => map.updateSize());
+    });
 
     map.on('click', (event) => {
       const spottedHiderHit = map.forEachFeatureAtPixel(
@@ -273,6 +272,27 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       const [clickedLng, clickedLat] = toLonLat(clickCoordinate);
       this.locationHandler?.({ lat: clickedLat, lng: clickedLng });
     });
+  }
+
+  setCenter(center: GeoPosition): void {
+    if (!this.isValidCenter(center) || !this.map) {
+      return;
+    }
+    this.map.getView().setCenter(fromLonLat([center.lng, center.lat]));
+    this.map.getView().setZoom(15);
+    this.map.updateSize();
+  }
+
+  private isValidCenter(center: GeoPosition | null): center is GeoPosition {
+    return (
+      center !== null &&
+      Number.isFinite(center.lat) &&
+      Number.isFinite(center.lng) &&
+      center.lat >= -90 &&
+      center.lat <= 90 &&
+      center.lng >= -180 &&
+      center.lng <= 180
+    );
   }
 
   setPlayers(players: RadarPlayerMarker[]): void {
@@ -332,6 +352,35 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.searchZoneGeometry = circlePolygon;
     this.searchAreaSource.addFeature(new Feature(circlePolygon));
     this.fitSearchZoneIfNeeded();
+  }
+
+  focusView(zone: SearchZone | null, playerPosition: GeoPosition | null): void {
+    if (!this.map) {
+      return;
+    }
+
+    this.map.updateSize();
+    if (zone) {
+      this.setSearchZone(zone);
+      const extent = this.searchZoneGeometry?.getExtent();
+      if (extent) {
+        this.map.getView().fit(extent, {
+          padding: [32, 32, 32, 32],
+          maxZoom: 16,
+          duration: 400,
+          size: this.map.getSize() ?? undefined
+        });
+      }
+      return;
+    }
+
+    if (this.isValidCenter(playerPosition)) {
+      this.map.getView().animate({
+        center: fromLonLat([playerPosition.lng, playerPosition.lat]),
+        zoom: 15,
+        duration: 400
+      });
+    }
   }
 
   setHidingSpot(
@@ -541,6 +590,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.hidingSpotViewSignature = null;
     this.highlightedPathSource.clear();
     this.avatarIcons.clear();
+      this.avatarCanvasCache.clear();
     this.activeSearchZoneSignature = null;
     this.highlightedPathSignature = null;
     this.searchZoneGeometry = undefined;
@@ -613,43 +663,114 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.fittedSearchZone = this.activeSearchZoneSignature;
   }
 
+  private createAvatarPinIcon(avatarUrl: string, borderColor: string): Icon {
+    const cacheKey = `${borderColor}|${avatarUrl}`;
+    const cachedIcon = this.avatarIcons.get(cacheKey);
+    if (cachedIcon) {
+      return cachedIcon;
+    }
+
+    if (typeof document === 'undefined') {
+      const fallbackIcon = new Icon({
+        src: 'data:image/svg+xml,' + encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28"><circle cx="14" cy="14" r="12" fill="#0f172a" stroke="' +
+          borderColor +
+          '" stroke-width="2"/></svg>'
+        ),
+        width: 28,
+        height: 28,
+        anchor: [0.5, 0.5],
+        anchorXUnits: 'fraction',
+        anchorYUnits: 'fraction'
+      });
+      this.avatarIcons.set(cacheKey, fallbackIcon);
+      return fallbackIcon;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 28;
+    canvas.height = 28;
+    this.drawAvatarFallback(canvas, borderColor);
+
+    const icon = new Icon({
+      img: canvas,
+      width: 28,
+      height: 28,
+      anchor: [0.5, 0.5],
+      anchorXUnits: 'fraction',
+      anchorYUnits: 'fraction'
+    });
+    this.avatarIcons.set(cacheKey, icon);
+
+    if (!this.avatarCanvasCache.has(cacheKey)) {
+      const canvasLoad = new Promise<HTMLCanvasElement>((resolve) => {
+        const image = new Image();
+        image.crossOrigin = 'anonymous';
+        image.onload = () => {
+          const context = canvas.getContext('2d');
+          if (context) {
+            context.clearRect(0, 0, 28, 28);
+            context.beginPath();
+            context.arc(14, 14, 12, 0, Math.PI * 2);
+            context.fillStyle = '#0f172a';
+            context.fill();
+            context.save();
+            context.clip();
+            context.drawImage(image, 2, 2, 24, 24);
+            context.restore();
+            context.beginPath();
+            context.arc(14, 14, 12, 0, Math.PI * 2);
+            context.strokeStyle = borderColor;
+            context.lineWidth = 2;
+            context.stroke();
+          }
+          this.map?.render();
+          resolve(canvas);
+        };
+        image.onerror = () => resolve(canvas);
+        image.src = avatarUrl;
+      });
+      this.avatarCanvasCache.set(cacheKey, canvasLoad);
+    }
+
+    return icon;
+  }
+
+  private drawAvatarFallback(canvas: HTMLCanvasElement, borderColor: string): void {
+    const context = canvas.getContext('2d');
+    if (!context) {
+      return;
+    }
+    context.clearRect(0, 0, 28, 28);
+    context.beginPath();
+    context.arc(14, 14, 12, 0, Math.PI * 2);
+    context.fillStyle = '#0f172a';
+    context.fill();
+    context.strokeStyle = borderColor;
+    context.lineWidth = 2;
+    context.stroke();
+  }
+
   private avatarMarkerStyle(
     label: string,
     color: string,
     avatarUrl: string,
     bearing = 0
   ): Style[] {
-    let icon = this.avatarIcons.get(avatarUrl);
-    if (!icon) {
-      icon = new Icon({
-        src: avatarUrl,
-        crossOrigin: 'anonymous',
-        scale: 0.45,
-        anchor: [0.5, 0.5],
-        anchorXUnits: 'fraction',
-        anchorYUnits: 'fraction'
-      });
-      this.avatarIcons.set(avatarUrl, icon);
-    }
+    const icon = this.createAvatarPinIcon(avatarUrl, color);
 
     return [
-      new Style({
-        image: new CircleStyle({
-          radius: 10,
-          fill: new Fill({ color }),
-          stroke: new Stroke({ color: '#ffffff', width: 2 })
-        })
-      }),
-      new Style({ image: icon }),
+      new Style({ image: icon, zIndex: 21 }),
       new Style({
         text: new Text({
           text: label,
-          offsetY: -18,
+          offsetY: -20,
           fill: new Fill({ color: '#ffffff' }),
           stroke: new Stroke({ color: 'rgba(0,0,0,0.8)', width: 3 }),
           font: '600 10px sans-serif',
           padding: [2, 5, 2, 5]
-        })
+        }),
+        zIndex: 22
       }),
       new Style({
         text: new Text({

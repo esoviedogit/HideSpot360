@@ -92,6 +92,24 @@ h1 {
   box-shadow: 0 0 0 3px rgba(90, 240, 193, 0.12);
 }
 
+.location-search-row {
+  display: flex;
+  gap: 8px;
+}
+
+.location-suggestions {
+  max-height: 150px;
+  margin: 8px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.location-suggestion {
+  width: 100%;
+  text-align: left;
+}
+
 .avatar-picker {
   display: flex;
   align-items: center;

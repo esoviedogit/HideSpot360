@@ -1,5 +1,12 @@
 import { CommonModule } from '@angular/common';
-import { Component, computed, effect, EventEmitter, Output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  EventEmitter,
+  Output,
+  signal
+} from '@angular/core';
 import { GeoPosition } from '../../../domain/models/geo-position';
 import { RadarMapComponent } from '../../../../radar-map/infrastructure/ui/radar-map.component';
 import { RadarPlayerMarker } from '../../../../radar-map/domain/models/radar-player-marker';
@@ -9,6 +16,8 @@ import { Player } from '../../../domain/models/player';
 import { buildAvatarUrl } from '../../../../../shared/domain/avatar';
 import { GamePhase } from '../../../domain/models/game-phase';
 import { TurnScoreSnapshot } from '../../../domain/models/last-turn-summary';
+
+const DEFAULT_RADAR_CENTER: GeoPosition = { lat: 7.1193, lng: -73.1227 };
 
 @Component({
   selector: 'app-game-hud',
@@ -89,6 +98,9 @@ export class GameHudComponent {
         return [];
       }
       if (player.role === 'HIDER') {
+        if (!hiderPosition) {
+          return [];
+        }
         return [{
           id: player.id,
           nickname: player.nickname,
@@ -177,11 +189,19 @@ export class GameHudComponent {
       : `Esperando a que ${this.currentHiderName()} se esconda...`
   );
 
-  readonly radarCenter = computed(() => {
+  readonly radarCenter = computed<GeoPosition | null>(() => {
     const zone = this.gameRoom.roomState()?.activeSearchZone;
-    return zone
-      ? { lat: zone.centerLat, lng: zone.centerLng }
-      : { lat: 7.8939, lng: -72.5078 };
+    if (zone) {
+      return { lat: zone.centerLat, lng: zone.centerLng };
+    }
+
+    const hiderPosition =
+      this.gameRoom.phase() === 'HIDING' && this.gameRoom.localRole() === 'HIDER'
+        ? this.gameRoom.localPlayer()?.position
+        : null;
+    return hiderPosition
+      ? { lat: hiderPosition.lat, lng: hiderPosition.lng }
+      : DEFAULT_RADAR_CENTER;
   });
   readonly radarPlayers = computed<RadarPlayerMarker[]>(() => {
     const phase = this.gameRoom.phase();

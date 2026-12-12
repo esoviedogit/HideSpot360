@@ -2,7 +2,8 @@ import { DestroyRef, Inject, Injectable, computed, signal } from '@angular/core'
 import {
   DEFAULT_GAME_SETTINGS,
   GameSettings,
-  SEARCH_RADIUS_OPTIONS
+  SEARCH_RADIUS_OPTIONS,
+  START_LOCATION_COUNTRIES
 } from '../../domain/models/game-settings';
 import type { GamePhase } from '../../domain/models/game-phase';
 import type { GeoPosition } from '../../domain/models/geo-position';
@@ -59,6 +60,35 @@ function mergePlayers(...sources: Player[][]): Player[] {
     }
   }
   return [...players.values()];
+}
+
+function hasValidCoordinates(value: unknown): value is { lat: number; lng: number } {
+  if (typeof value !== 'object' || value === null || !('lat' in value) || !('lng' in value)) {
+    return false;
+  }
+
+  const { lat, lng } = value;
+  return (
+    typeof lat === 'number' &&
+    Number.isFinite(lat) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    typeof lng === 'number' &&
+    Number.isFinite(lng) &&
+    lng >= -180 &&
+    lng <= 180
+  );
+}
+
+function isValidSearchLocation(value: unknown): boolean {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'label' in value &&
+    typeof value.label === 'string' &&
+    value.label.trim().length > 0 &&
+    hasValidCoordinates(value)
+  );
 }
 
 @Injectable({ providedIn: 'root' })
@@ -1225,6 +1255,32 @@ export class GameRoomFacade {
   }
 
   private isValidSettings(settings: GameSettings): boolean {
+    const startLocation = settings.startLocation;
+    const validStartLocation =
+      typeof startLocation === 'object' &&
+      startLocation !== null &&
+      ((startLocation.mode === 'RANDOM_WORLD' &&
+        startLocation.countryCode === null &&
+        startLocation.searchLocation === null &&
+        startLocation.hostLocation === null) ||
+        (startLocation.mode === 'CURRENT_LOCATION' &&
+          startLocation.countryCode === null &&
+          startLocation.searchLocation === null &&
+          (startLocation.hostLocation === null ||
+            hasValidCoordinates(startLocation.hostLocation))) ||
+        (startLocation.mode === 'COUNTRY' &&
+          startLocation.hostLocation === null &&
+          startLocation.searchLocation === null &&
+          START_LOCATION_COUNTRIES.some(
+            (country) => country.code === startLocation.countryCode
+          )) ||
+        (startLocation.mode === 'CUSTOM_SEARCH' &&
+          startLocation.countryCode === null &&
+          startLocation.hostLocation === null &&
+          (startLocation.searchLocation === null ||
+            isValidSearchLocation(startLocation.searchLocation)
+          )));
+
     return (
       SEARCH_RADIUS_OPTIONS.some((radius) => radius === settings.searchRadiusMeters) &&
       Number.isInteger(settings.hideSeconds) &&
@@ -1232,7 +1288,8 @@ export class GameRoomFacade {
       settings.hideSeconds <= 600 &&
       Number.isInteger(settings.seekSeconds) &&
       settings.seekSeconds >= 10 &&
-      settings.seekSeconds <= 1800
+      settings.seekSeconds <= 1800 &&
+      validStartLocation
     );
   }
 

@@ -3,11 +3,10 @@ import { RouterOutlet } from '@angular/router';
 import { StreetViewerComponent } from './features/street-view/infrastructure/ui/street-viewer.component';
 import { PlayerPosition } from './features/street-view/domain/models/player-position';
 import { GameRoomFacade } from './features/game-room/application/use-cases/game-room.facade';
+import { DEFAULT_START_LOCATION_SELECTION } from './shared/domain/start-location';
 import { LobbyComponent } from './features/game-room/infrastructure/ui/lobby/lobby.component';
 import { GameHudComponent } from './features/game-room/infrastructure/ui/game-hud/game-hud.component';
 import { PanoramaLocation } from './features/radar-map/domain/models/panorama-location';
-
-const DEFAULT_MAP_LOCATION = { lat: 7.8939, lng: -72.5078 };
 
 @Component({
   selector: 'app-root',
@@ -17,8 +16,12 @@ const DEFAULT_MAP_LOCATION = { lat: 7.8939, lng: -72.5078 };
 })
 export class AppComponent {
   title = 'hidespot-360';
-  readonly mapLocation = computed(() => DEFAULT_MAP_LOCATION);
   readonly targetPosition = signal<PlayerPosition | null>(null);
+  readonly hiderStartLocation = computed(
+    () =>
+      this.gameRoom.roomState()?.settings.startLocation ??
+      DEFAULT_START_LOCATION_SELECTION
+  );
   readonly navigationLocked = computed(
     () =>
       this.gameRoom.localRole() === 'HIDER' &&

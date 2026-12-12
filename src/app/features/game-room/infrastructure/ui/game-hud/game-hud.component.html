@@ -25,7 +25,7 @@
   <app-radar-map
     [phase]="gameRoom.phase()"
     [role]="gameRoom.localRole()"
-    [center]="radarCenter()"
+    [initialCenter]="radarCenter()"
     [activeSearchZone]="gameRoom.roomState()?.activeSearchZone ?? null"
     [players]="radarPlayers()"
     [localPlayerId]="gameRoom.localPlayer()?.id ?? null"
@@ -265,7 +265,7 @@
           <app-radar-map
             [phase]="summaryMapPhase()"
             [role]="gameRoom.localRole()"
-            [center]="summaryMapCenter()"
+            [initialCenter]="summaryMapCenter()"
             [activeSearchZone]="null"
             [players]="summaryRadarPlayers()"
             [hidingSpot]="summaryHiderPosition()"

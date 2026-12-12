@@ -9,6 +9,7 @@ import { REALTIME_ROOM_PORT } from './features/game-room/application/use-cases/g
 import { HidingCluePort } from './features/game-room/domain/ports/hiding-clue.port';
 import { HIDING_CLUE_PORT } from './features/game-room/application/use-cases/hiding-clue.token';
 import { provideRouter } from '@angular/router';
+import { InitialLocationService } from './features/street-view/application/use-cases/initial-location.service';
 
 describe('AppComponent', () => {
   beforeEach(async () => {
@@ -23,6 +24,28 @@ describe('AppComponent', () => {
     ]);
     viewerPort.open.and.returnValue(Promise.resolve());
     viewerPort.findNearestImageNear.and.resolveTo(null);
+    const initialLocationService = jasmine.createSpyObj<InitialLocationService>(
+      'InitialLocationService',
+      ['resolveInitialLocation', 'resolveStartLocation', 'resolveNearLocation']
+    );
+    initialLocationService.resolveInitialLocation.and.resolveTo({
+      imageId: 'initial-image',
+      lat: 4.711,
+      lng: -74.0721,
+      bearing: 0
+    });
+    initialLocationService.resolveStartLocation.and.resolveTo({
+      imageId: 'initial-image',
+      lat: 4.711,
+      lng: -74.0721,
+      bearing: 0
+    });
+    initialLocationService.resolveNearLocation.and.resolveTo({
+      imageId: 'initial-image',
+      lat: 4.711,
+      lng: -74.0721,
+      bearing: 0
+    });
     const realtimePort = jasmine.createSpyObj<RealtimeRoomPort>('RealtimeRoomPort', [
       'joinRoom',
       'leaveRoom',
@@ -56,6 +79,7 @@ describe('AppComponent', () => {
         set: {
           providers: [
             StreetViewerFacade,
+            { provide: InitialLocationService, useValue: initialLocationService },
             { provide: STREET_VIEWER_PORT, useValue: viewerPort }
           ]
         }

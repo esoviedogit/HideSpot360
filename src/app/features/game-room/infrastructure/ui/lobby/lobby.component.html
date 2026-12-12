@@ -121,6 +121,90 @@
           }
         </select>
 
+        <label class="field-label" for="startLocation">Ubicación inicial de cada ronda</label>
+        <select
+          id="startLocation"
+          class="text-field"
+          name="startLocation"
+          [(ngModel)]="startLocationMode"
+          (ngModelChange)="onStartLocationModeChanged($event)"
+        >
+          <option value="RANDOM_WORLD">🌍 Mundo Aleatorio</option>
+          <option value="CURRENT_LOCATION">📍 Mi ubicación actual</option>
+          <option value="COUNTRY">🏳️ Por País</option>
+          <option value="CUSTOM_SEARCH">🔎 Cualquier ciudad o lugar del mundo</option>
+        </select>
+        @if (startLocationMode === 'CURRENT_LOCATION') {
+          <p class="helper-text">
+            Se usará la ubicación compartida del anfitrión como inicio de las rondas.
+          </p>
+        }
+        @if (locationPermissionError) {
+          <p class="helper-text" role="status">{{ locationPermissionError }}</p>
+        }
+        @if (startLocationMode === 'COUNTRY') {
+          <label class="field-label" for="startCountry">País</label>
+          <select
+            id="startCountry"
+            class="text-field"
+            name="startCountry"
+            [(ngModel)]="selectedCountryCode"
+            (ngModelChange)="onCountryChanged($event)"
+          >
+            @for (country of startLocationCountries; track country.code) {
+              <option [value]="country.code">{{ country.name }}</option>
+            }
+          </select>
+        }
+        @if (startLocationMode === 'CUSTOM_SEARCH') {
+          <label class="field-label" for="worldLocationSearch">
+            Buscar cualquier lugar
+          </label>
+          <div class="location-search-row">
+            <input
+              id="worldLocationSearch"
+              class="text-field"
+              name="worldLocationSearch"
+              [(ngModel)]="locationSearchQuery"
+              (ngModelChange)="onLocationSearchChanged($event)"
+              placeholder="Ciudad, municipio, dirección o lugar"
+              autocomplete="off"
+            />
+            <button
+              class="secondary-button location-search-button"
+              type="button"
+              [disabled]="isSearchingLocations || locationSearchQuery.trim().length < 3"
+              (click)="searchLocationsNow()"
+            >
+              {{ isSearchingLocations ? 'Buscando…' : 'Buscar' }}
+            </button>
+          </div>
+          <small class="location-attribution">Búsqueda de lugares: © OpenStreetMap contributors</small>
+          @if (locationSearchError) {
+            <p class="error-message" role="alert">{{ locationSearchError }}</p>
+          }
+          @if (locationSuggestions.length > 0) {
+            <ul class="location-suggestions" aria-label="Resultados de búsqueda">
+              @for (location of locationSuggestions; track location.label) {
+                <li>
+                  <button
+                    class="location-suggestion"
+                    type="button"
+                    (click)="selectSearchLocation(location)"
+                  >
+                    {{ location.label }}
+                  </button>
+                </li>
+              }
+            </ul>
+          }
+          @if (searchLocation) {
+            <p class="helper-text" role="status">
+              Lugar seleccionado: {{ searchLocation.label }}
+            </p>
+          }
+        }
+
         <div class="duration-grid">
           <label>
             <span class="field-label">Tiempo para esconderse</span>

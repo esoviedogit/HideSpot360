@@ -2,7 +2,11 @@ import { Inject, Injectable } from '@angular/core';
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_CONFIG, SupabaseConfig } from '../../../../core/config/supabase-config';
 import { GamePhase } from '../../domain/models/game-phase';
-import { GameSettings, SEARCH_RADIUS_OPTIONS } from '../../domain/models/game-settings';
+import {
+  GameSettings,
+  SEARCH_RADIUS_OPTIONS,
+  START_LOCATION_COUNTRIES
+} from '../../domain/models/game-settings';
 import { GeoPoint } from '../../domain/models/geo-point';
 import { GeoPosition } from '../../domain/models/geo-position';
 import { HighlightedSeekerPath } from '../../domain/models/highlighted-seeker-path';
@@ -160,11 +164,40 @@ function isLastTurnSummary(value: unknown): value is LastTurnSummary {
 }
 
 function isGameSettings(value: unknown): value is GameSettings {
+  const startLocation = value && isRecord(value) ? value['startLocation'] : null;
+  const searchLocation =
+    isRecord(startLocation) ? startLocation['searchLocation'] : null;
+  const hostLocation = isRecord(startLocation)
+    ? startLocation['hostLocation']
+    : null;
   return (
     isRecord(value) &&
     SEARCH_RADIUS_OPTIONS.some((radius) => radius === value['searchRadiusMeters']) &&
     typeof value['hideSeconds'] === 'number' &&
-    typeof value['seekSeconds'] === 'number'
+    typeof value['seekSeconds'] === 'number' &&
+    isRecord(startLocation) &&
+    ((startLocation['mode'] === 'RANDOM_WORLD' &&
+      startLocation['countryCode'] === null &&
+      searchLocation === null &&
+      hostLocation === null) ||
+      (startLocation['mode'] === 'CURRENT_LOCATION' &&
+        startLocation['countryCode'] === null &&
+        searchLocation === null &&
+        (hostLocation === null || isGeoPoint(hostLocation))) ||
+      (startLocation['mode'] === 'COUNTRY' &&
+        startLocation['hostLocation'] === null &&
+        searchLocation === null &&
+        START_LOCATION_COUNTRIES.some(
+          (country) => country.code === startLocation['countryCode']
+        )) ||
+      (startLocation['mode'] === 'CUSTOM_SEARCH' &&
+        startLocation['countryCode'] === null &&
+        hostLocation === null &&
+        (searchLocation === null ||
+          (isRecord(searchLocation) &&
+            typeof searchLocation['label'] === 'string' &&
+            searchLocation['label'].trim().length > 0 &&
+            isGeoPoint(searchLocation)))))
   );
 }
 

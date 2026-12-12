@@ -26,7 +26,6 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
   private viewer?: Viewer;
   private generation = 0;
   private isInitialized = false;
-  private readonly defaultLocation = { lat: 7.8939, lng: -72.5078 };
 
   constructor(@Inject(MAPILLARY_TOKEN) private readonly accessToken: string) {}
 
@@ -34,7 +33,7 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
     container: HTMLElement,
     imageId: string | undefined,
     onPositionChanged: (position: PlayerPosition) => void,
-    location = this.defaultLocation
+    location?: Pick<PlayerPosition, 'lat' | 'lng'>
   ): Promise<void> {
     if (this.isInitialized) {
       return;
@@ -46,8 +45,13 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
     let viewerCreationAttempted = false;
 
     try {
-      const resolvedImageId =
-        imageId || (await this.findRandomImageNear(location.lat, location.lng));
+      let resolvedImageId = imageId;
+      if (!resolvedImageId) {
+        if (!location) {
+          throw new Error('Se requiere una ubicación inicial para abrir Mapillary.');
+        }
+        resolvedImageId = await this.findRandomImageNear(location.lat, location.lng);
+      }
 
       if (generation !== this.generation) {
         return;
@@ -87,7 +91,6 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
       viewerCreationAttempted = true;
       this.viewer = new Viewer(options);
       this.deactivateOptionalComponent('spatial');
-      this.deactivateOptionalComponent('point');
       const viewer = this.viewer;
       viewer.on('image', async (event) => {
         const bearing = await viewer.getBearing();

@@ -7,12 +7,14 @@ import { RadarPlayerMarker } from '../models/radar-player-marker';
 export interface RadarMapPort {
   initialize(
     container: HTMLElement,
-    center: GeoPosition,
+    center: GeoPosition | null,
     onLocationSelected: (position: GeoPosition) => void,
     onCaptureRequested: () => void
   ): void;
+  setCenter(center: GeoPosition): void;
   setPlayers(players: RadarPlayerMarker[]): void;
   setSearchZone(zone: SearchZone | null): void;
+  focusView(zone: SearchZone | null, playerPosition: GeoPosition | null): void;
   setHidingSpot(position: GeoPosition | null, color: 'red' | 'green', avatarUrl?: string): void;
   setSpottedHider(position: GeoPosition | null, avatarUrl?: string): void;
   setHighlightedSeekerPath(

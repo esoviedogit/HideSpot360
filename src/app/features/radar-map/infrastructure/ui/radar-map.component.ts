@@ -30,8 +30,6 @@ import { RadarMapPort } from '../../domain/ports/radar-map.port';
 import { MapillaryPanoramaSearchAdapter } from '../adapters/mapillary-panorama-search.adapter';
 import { buildAvatarUrl } from '../../../../shared/domain/avatar';
 
-const DEFAULT_CENTER: GeoPosition = { lat: 7.8939, lng: -72.5078 };
-
 @Component({
   selector: 'app-radar-map',
   standalone: true,
@@ -66,7 +64,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
 
   @Input() phase: GamePhase = 'LOBBY';
   @Input() role: PlayerRole | null = null;
-  @Input() center: GeoPosition = DEFAULT_CENTER;
+  @Input() initialCenter: GeoPosition | null = null;
   @Input() activeSearchZone: SearchZone | null = null;
   @Input() players: RadarPlayerMarker[] = [];
   @Input() localPlayerId: string | null = null;
@@ -124,6 +122,16 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.phaseState.set(this.phase);
     this.searchZoneState.set(this.activeSearchZone);
     if (
+      _changes['initialCenter'] &&
+      this.initialCenter &&
+      Number.isFinite(this.initialCenter.lat) &&
+      Number.isFinite(this.initialCenter.lng) &&
+      this.map
+    ) {
+      this.map.setCenter(this.initialCenter);
+    }
+    this.initializeMapIfReady();
+    if (
       (this.phase !== 'SEEKING' || this.role !== 'SEEKER') &&
       this.selectedPlayerDisplayPosition
     ) {
@@ -150,6 +158,19 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.map?.updateSize();
     this.expanded.update((value) => !value);
     this.scheduleMapResize();
+  }
+
+  recenterView(): void {
+    const localPlayer = this.players.find((player) => player.id === this.localPlayerId);
+    const playerPosition =
+      localPlayer?.position ??
+      (this.initialCenter &&
+      Number.isFinite(this.initialCenter.lat) &&
+      Number.isFinite(this.initialCenter.lng)
+        ? this.initialCenter
+        : null);
+    this.map?.updateSize();
+    this.map?.focusView(this.activeSearchZone, playerPosition);
   }
 
   private initializeMapIfReady(): void {
@@ -188,7 +209,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       this.map = new OpenLayersMapAdapter();
       this.map.initialize(
         container,
-        this.center,
+        this.initialCenter,
         (position) => void this.onLocationClicked(position),
         () => this.captureRequested.emit()
       );

@@ -3,11 +3,13 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap } from '@angular/router';
 import { BehaviorSubject } from 'rxjs';
 import { PlatformService } from '../../../../../core/services/platform.service';
+import { NominatimLocationSearchService } from '../../../../../core/services/nominatim-location-search.service';
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
 import { GamePhase } from '../../../domain/models/game-phase';
 import { GameSettings } from '../../../domain/models/game-settings';
 import { Player } from '../../../domain/models/player';
 import { RoomState } from '../../../domain/models/room-state';
+import type { WorldLocation } from '../../../../../shared/domain/start-location';
 import { LobbyComponent } from './lobby.component';
 
 describe('LobbyComponent', () => {
@@ -17,11 +19,18 @@ describe('LobbyComponent', () => {
   let players: WritableSignal<Player[]>;
   let queryParamMap: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
   let fixture: ComponentFixture<LobbyComponent> | undefined;
+  let locationSearch: jasmine.SpyObj<NominatimLocationSearchService>;
 
   const settings: GameSettings = {
     searchRadiusMeters: 500,
     hideSeconds: 60,
-    seekSeconds: 120
+    seekSeconds: 120,
+    startLocation: {
+      mode: 'RANDOM_WORLD',
+      countryCode: null,
+      searchLocation: null,
+      hostLocation: null
+    }
   };
 
   function makePlayer(host: boolean): Player {
@@ -69,6 +78,10 @@ describe('LobbyComponent', () => {
     isHost = signal(false);
     players = signal<Player[]>([]);
     queryParamMap = new BehaviorSubject(convertToParamMap({}));
+    locationSearch = jasmine.createSpyObj<NominatimLocationSearchService>(
+      'NominatimLocationSearchService',
+      ['search']
+    );
 
     await TestBed.configureTestingModule({
       imports: [LobbyComponent],
@@ -99,7 +112,8 @@ describe('LobbyComponent', () => {
         {
           provide: PlatformService,
           useValue: { isBrowser: () => true }
-        }
+        },
+        { provide: NominatimLocationSearchService, useValue: locationSearch }
       ]
     }).compileComponents();
   });
@@ -157,5 +171,110 @@ describe('LobbyComponent', () => {
     ).toBeNull();
     expect(fixture!.nativeElement.querySelector('.guest-settings-summary')?.textContent)
       .toContain('Radio: 500 m • Esconderse: 60s • Buscar: 120s');
+  });
+
+  it('defaults to the random world mode and saves a selected country', async () => {
+    fixture = TestBed.createComponent(LobbyComponent);
+    roomState.set(makeRoomState(true));
+    players.set(roomState()!.players);
+    isHost.set(true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const locationSelect = fixture!.nativeElement.querySelector(
+      '#startLocation'
+    ) as HTMLSelectElement;
+    expect(locationSelect.value).toBe('RANDOM_WORLD');
+
+    fixture!.componentInstance.startLocationMode = 'COUNTRY';
+    fixture!.componentInstance.selectedCountryCode = 'FR';
+    fixture!.componentInstance.onSettingsChanged();
+
+    expect(TestBed.inject(GameRoomFacade).updateSettings).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        startLocation: {
+          mode: 'COUNTRY',
+          countryCode: 'FR',
+          searchLocation: null,
+          hostLocation: null
+        }
+      })
+    );
+  });
+
+  it('searches and saves a selected Nominatim location', async () => {
+    const location: WorldLocation = {
+      label: 'Madrid, Comunidad de Madrid, España',
+      lat: 40.4168,
+      lng: -3.7038
+    };
+    locationSearch.search.and.resolveTo([location]);
+    fixture = TestBed.createComponent(LobbyComponent);
+    roomState.set(makeRoomState(true));
+    isHost.set(true);
+    fixture.detectChanges();
+
+    fixture.componentInstance.startLocationMode = 'CUSTOM_SEARCH';
+    fixture.componentInstance.locationSearchQuery = 'Madrid';
+    fixture.componentInstance.searchLocationsNow();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.locationSuggestions).toEqual([location]);
+
+    fixture.componentInstance.selectSearchLocation(location);
+
+    expect(TestBed.inject(GameRoomFacade).updateSettings).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        startLocation: {
+          mode: 'CUSTOM_SEARCH',
+          countryCode: null,
+          searchLocation: location,
+          hostLocation: null
+        }
+      })
+    );
+  });
+
+  it('stores the host location when the current-location option is selected', () => {
+    const currentPosition = {
+      coords: {
+        latitude: 40.4168,
+        longitude: -3.7038,
+        accuracy: 10,
+        altitude: null,
+        altitudeAccuracy: null,
+        heading: null,
+        speed: null,
+        toJSON: () => ({})
+      },
+      timestamp: Date.now(),
+      toJSON: () => ({})
+    } satisfies GeolocationPosition;
+    const getCurrentPosition = spyOn(
+      navigator.geolocation,
+      'getCurrentPosition'
+    ).and.callFake((success) => success(currentPosition));
+    fixture = TestBed.createComponent(LobbyComponent);
+    roomState.set(makeRoomState(true));
+    isHost.set(true);
+
+    fixture.componentInstance.onStartLocationModeChanged('CURRENT_LOCATION');
+
+    expect(TestBed.inject(GameRoomFacade).updateSettings).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        startLocation: {
+          mode: 'CURRENT_LOCATION',
+          countryCode: null,
+          searchLocation: null,
+          hostLocation: { lat: 40.4168, lng: -3.7038 }
+        }
+      })
+    );
+    expect(getCurrentPosition).toHaveBeenCalledWith(
+      jasmine.any(Function),
+      jasmine.any(Function),
+      { timeout: 3500, maximumAge: 60000 }
+    );
   });
 });
