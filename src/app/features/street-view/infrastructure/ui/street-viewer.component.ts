@@ -6,7 +6,7 @@ import { PlayerPosition } from '../../domain/models/player-position';
 import { SearchZone } from '../../../game-room/domain/models/search-zone';
 import { MapillaryStreetViewerAdapter } from '../adapters/mapillary-street-viewer.adapter';
 
-const DEFAULT_LOCATION = { lat: 7.8939, lng: -72.5078 };
+const DEFAULT_LOCATION = { lat: 7.1259, lng: -73.11895 };
 
 @Component({
   selector: 'app-street-viewer',

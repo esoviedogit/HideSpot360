@@ -13,6 +13,8 @@ import type {
   TurnScoreSnapshot
 } from '../../domain/models/last-turn-summary';
 import type { Player } from '../../domain/models/player';
+import type { HidingClue } from '../../domain/models/hiding-clue';
+import type { HidingCluePort } from '../../domain/ports/hiding-clue.port';
 import type {
   PlayerMove,
   RoomEvent,
@@ -26,13 +28,28 @@ import {
 import { ScoreCalculatorService } from '../../domain/services/score-calculator.service';
 import { SearchZoneService } from '../../domain/services/search-zone.service';
 import { REALTIME_ROOM_PORT } from './game-room.tokens';
+import { HIDING_CLUE_PORT } from './hiding-clue.token';
 import { RoomState } from '../../domain/models/room-state';
-import { DEFAULT_AVATAR_STYLE, AvatarStyle } from '../../../../shared/domain/avatar';
+import {
+  buildAvatarUrl,
+  DEFAULT_AVATAR_STYLE,
+  AvatarStyle
+} from '../../../../shared/domain/avatar';
 
 const ROOM_CODE_CHARACTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const TURN_SUMMARY_DURATION_SECONDS = 5;
 const MIN_PATH_POINT_DISTANCE_METERS = 5;
 const MAX_PATH_POINTS_PER_TURN = 150;
+const CAPTURE_CELEBRATION_DURATION_MS = 1500;
+
+export interface CaptureCelebration {
+  winnerNickname: string;
+  winnerAvatarUrl: string;
+  hiderNickname: string;
+  pointsEarned: number;
+  exactCornerBonus: boolean;
+  isLocalWinner: boolean;
+}
 
 function mergePlayers(...sources: Player[][]): Player[] {
   const players = new Map<string, Player>();
@@ -77,6 +94,7 @@ export class GameRoomFacade {
   readonly distanceMeters = signal<number | null>(null);
   readonly proximity = signal<ProximityLevel | null>(null);
   readonly spottedHiderPosition = signal<GeoPosition | null>(null);
+  readonly captureCelebration = signal<CaptureCelebration | null>(null);
   readonly canAttemptCapture = computed(() => {
     const distance = this.distanceMeters();
     return (
@@ -95,10 +113,13 @@ export class GameRoomFacade {
   private readonly unsubscribeRoomEvents: () => void;
   private readonly connectedPlayerIds = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
+  private captureCelebrationTimer?: ReturnType<typeof setTimeout>;
+  private lastCaptureCelebrationKey: string | null = null;
   private autoConfirmAttempted = false;
 
   constructor(
     @Inject(REALTIME_ROOM_PORT) private readonly realtimeRoom: RealtimeRoomPort,
+    @Inject(HIDING_CLUE_PORT) private readonly hidingClueProvider: HidingCluePort,
     private readonly distanceService: HaversineDistanceService,
     private readonly scoreCalculator: ScoreCalculatorService,
     private readonly searchZoneService: SearchZoneService,
@@ -108,6 +129,7 @@ export class GameRoomFacade {
     destroyRef.onDestroy(() => {
       this.unsubscribeRoomEvents();
       this.stopTimer();
+      this.clearCaptureCelebration();
       void this.realtimeRoom.leaveRoom().catch((error: unknown) => {
         console.error('Error al cerrar la sala en tiempo real:', error);
       });
@@ -255,6 +277,7 @@ export class GameRoomFacade {
 
     const turnQueue = onlinePlayers.map((player) => player.id);
     const hiderId = turnQueue[0];
+    this.clearCaptureCelebration();
     this.autoConfirmAttempted = false;
     this.currentPosition.set(null);
     this.distanceMeters.set(null);
@@ -276,6 +299,7 @@ export class GameRoomFacade {
       turnQueue,
       currentTurnIndex: 0,
       activeSearchZone: null,
+      activeHidingClue: null,
       hidingSpot: null,
       hiderId,
       winnerId: null,
@@ -311,10 +335,19 @@ export class GameRoomFacade {
       position,
       state.settings.searchRadiusMeters
     );
-    void this.publishState({
+    const activeHidingClue: HidingClue | null = position.imageId
+      ? {
+          imageId: position.imageId,
+          bearing: position.bearing ?? 0,
+          imageUrl: null,
+          neighborhoodHint: null
+        }
+      : null;
+    const seekingState: RoomState = {
       ...state,
       phase: 'SEEKING',
       activeSearchZone,
+      activeHidingClue,
       hidingSpot: position,
       lastTurnSummary: null,
       phaseEndsAt: Date.now() + state.settings.seekSeconds * 1000,
@@ -322,7 +355,11 @@ export class GameRoomFacade {
         roomPlayer.id === player.id ? { ...roomPlayer, position } : roomPlayer
       ),
       updatedAt: Date.now()
-    });
+    };
+    void this.publishState(seekingState);
+    if (position.imageId) {
+      void this.loadHidingClue(seekingState, player.id, position);
+    }
   }
 
   updateSeekerPosition(position: GeoPosition): void {
@@ -408,6 +445,7 @@ export class GameRoomFacade {
     this.distanceMeters.set(null);
     this.proximity.set(null);
     this.currentPosition.set(null);
+    this.clearCaptureCelebration();
     void this.publishState({
       ...state,
       phase: 'LOBBY',
@@ -424,6 +462,7 @@ export class GameRoomFacade {
       turnQueue: [],
       currentTurnIndex: 0,
       activeSearchZone: null,
+      activeHidingClue: null,
       hidingSpot: null,
       hiderId: null,
       winnerId: null,
@@ -604,6 +643,16 @@ export class GameRoomFacade {
     }
     if (state.phase !== 'SEEKING' || updatedLocalPlayer?.role !== 'SEEKER') {
       this.spottedHiderPosition.set(null);
+    }
+    if (state.phase === 'LOBBY') {
+      this.clearCaptureCelebration();
+    } else if (mergedState.lastTurnSummary?.turnWinner?.role === 'SEEKER') {
+      this.activateCaptureCelebration(
+        mergedState,
+        mergedState.lastTurnSummary,
+        mergedState.lastTurnSummary.pointsEarned,
+        mergedState.lastTurnSummary.exactCornerBonus
+      );
     }
     this.error.set(null);
     this.refreshTimer();
@@ -801,10 +850,23 @@ export class GameRoomFacade {
             type: 'SEEKER_FOUND',
             winnerId: winnerId ?? '',
             remainingSeekSeconds: this.secondsRemaining(),
-            totalSeekSeconds: state.settings.seekSeconds
+            totalSeekSeconds: state.settings.seekSeconds,
+            hiderImageId: state.hidingSpot?.imageId ?? null,
+            seekerImageId:
+              state.players.find((player) => player.id === winnerId)?.position?.imageId ?? null
           }
         : { type: 'HIDER_SURVIVED' }
     );
+    const hiderImageId = state.hidingSpot?.imageId ?? null;
+    const seekerImageId =
+      winnerRole === 'SEEKER'
+        ? state.players.find((player) => player.id === winnerId)?.position?.imageId ?? null
+        : null;
+    const exactCornerBonus =
+      winnerRole === 'SEEKER' &&
+      hiderImageId !== null &&
+      hiderImageId.length > 0 &&
+      seekerImageId === hiderImageId;
     const highlightedSeekerPath = this.selectHighlightedSeekerPath(
       state.players,
       winnerId,
@@ -821,6 +883,8 @@ export class GameRoomFacade {
     const turnScores = players.map((player) => this.toTurnScoreSnapshot(player));
     const lastTurnSummary: LastTurnSummary = {
       turnNumber: state.currentTurnIndex + 1,
+      pointsEarned: winnerId ? roundScores.get(winnerId) ?? 0 : 0,
+      exactCornerBonus,
       previousHider:
         turnScores.find((player) => player.id === state.hiderId) ?? null,
       turnWinner: turnScores.find((player) => player.id === winnerId) ?? null,
@@ -828,6 +892,15 @@ export class GameRoomFacade {
       turnScores,
       hiderPosition: state.hidingSpot
     };
+
+    if (winnerRole === 'SEEKER' && winnerId) {
+      this.activateCaptureCelebration(
+        state,
+        lastTurnSummary,
+        lastTurnSummary.pointsEarned,
+        lastTurnSummary.exactCornerBonus
+      );
+    }
 
     if (state.currentTurnIndex + 1 < state.turnQueue.length) {
       this.advanceToNextHider({ ...state, players }, lastTurnSummary);
@@ -840,6 +913,7 @@ export class GameRoomFacade {
       ...state,
       phase: 'TURN_SUMMARY',
       players,
+      activeHidingClue: null,
       winnerId,
       winnerRole,
       highlightedSeekerPath,
@@ -864,6 +938,7 @@ export class GameRoomFacade {
     void this.publishState({
       ...state,
       phase: 'HIDING',
+      activeHidingClue: null,
       players: state.players.map((player) => ({
         ...player,
         role: player.id === hiderId ? 'HIDER' : 'SEEKER',
@@ -898,6 +973,97 @@ export class GameRoomFacade {
       closestPosition: player.closestPosition,
       closestDistanceMeters: player.closestDistanceMeters
     };
+  }
+
+  private activateCaptureCelebration(
+    state: RoomState,
+    summary: LastTurnSummary,
+    pointsEarned: number,
+    exactCornerBonus: boolean
+  ): void {
+    const winner = summary.turnWinner;
+    if (!winner || winner.role !== 'SEEKER') {
+      return;
+    }
+
+    const celebrationKey = [
+      state.roomCode,
+      summary.turnNumber,
+      summary.previousHider?.id ?? '',
+      winner.id
+    ].join(':');
+    if (this.lastCaptureCelebrationKey === celebrationKey) {
+      return;
+    }
+
+    this.lastCaptureCelebrationKey = celebrationKey;
+    if (this.captureCelebrationTimer) {
+      clearTimeout(this.captureCelebrationTimer);
+    }
+    this.captureCelebration.set({
+      winnerNickname: winner.nickname,
+      winnerAvatarUrl: buildAvatarUrl(
+        winner.avatarStyle,
+        winner.avatarSeed || winner.nickname
+      ),
+      hiderNickname: summary.previousHider?.nickname ?? 'el HIDER',
+      pointsEarned,
+      exactCornerBonus,
+      isLocalWinner: winner.id === this.localPlayer()?.id
+    });
+    this.captureCelebrationTimer = setTimeout(() => {
+      this.captureCelebration.set(null);
+      this.captureCelebrationTimer = undefined;
+    }, CAPTURE_CELEBRATION_DURATION_MS);
+  }
+
+  private async loadHidingClue(
+    confirmedState: RoomState,
+    hiderId: string,
+    position: GeoPosition
+  ): Promise<void> {
+    const imageId = position.imageId;
+    if (!imageId) {
+      return;
+    }
+
+    try {
+      const clue = await this.hidingClueProvider.getHidingClue(position);
+      const state = this.roomState();
+      if (
+        !state ||
+        state.phase !== 'SEEKING' ||
+        state.roomCode !== confirmedState.roomCode ||
+        state.currentTurnIndex !== confirmedState.currentTurnIndex ||
+        state.hiderId !== hiderId ||
+        state.hidingSpot?.imageId !== imageId
+      ) {
+        return;
+      }
+
+      const activeHidingClue: HidingClue = {
+        imageId,
+        bearing: position.bearing ?? 0,
+        imageUrl: clue.imageUrl,
+        neighborhoodHint: clue.neighborhoodHint
+      };
+      void this.publishState({
+        ...state,
+        activeHidingClue,
+        updatedAt: Date.now()
+      });
+    } catch (error) {
+      console.warn('No se pudo completar la pista del escondite.', error);
+    }
+  }
+
+  private clearCaptureCelebration(): void {
+    if (this.captureCelebrationTimer) {
+      clearTimeout(this.captureCelebrationTimer);
+      this.captureCelebrationTimer = undefined;
+    }
+    this.captureCelebration.set(null);
+    this.lastCaptureCelebrationKey = null;
   }
 
   private finishRound(state: RoomState): void {
@@ -1004,6 +1170,7 @@ export class GameRoomFacade {
       turnQueue: [],
       currentTurnIndex: 0,
       activeSearchZone: null,
+      activeHidingClue: null,
       hidingSpot: null,
       hiderId: null,
       winnerId: null,
@@ -1071,6 +1238,7 @@ export class GameRoomFacade {
 
   private clearRoomState(): void {
     this.stopTimer();
+    this.clearCaptureCelebration();
     this.connectedPlayerIds.clear();
     this.roomState.set(null);
     this.players.set([]);

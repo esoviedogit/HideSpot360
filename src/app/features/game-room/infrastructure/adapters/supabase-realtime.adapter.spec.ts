@@ -20,6 +20,7 @@ describe('sanitizeRoomStateForBroadcast', () => {
       centerLng: -72.5077,
       radiusMeters: 500
     },
+    activeHidingClue: null,
     players: [
       {
         id: 'hider',
@@ -68,6 +69,47 @@ describe('sanitizeRoomStateForBroadcast', () => {
     expect(sharedState.players[0].closestPosition).toBeNull();
     expect(sharedState.players[0].closestDistanceMeters).toBeNull();
     expect(sharedState.activeSearchZone).toEqual(state.activeSearchZone);
+  });
+
+  it('broadcasts only the non-coordinate clue fields during seeking', () => {
+    const clueWithUnexpectedCoordinates = {
+      imageId: 'secret-image',
+      bearing: 128,
+      imageUrl: 'https://images.example/secret.jpg',
+      neighborhoodHint: 'La Candelaria',
+      lat: hiddenPosition.lat,
+      lng: hiddenPosition.lng
+    };
+    const stateWithClue = {
+      ...state,
+      activeHidingClue: clueWithUnexpectedCoordinates
+    };
+
+    const sharedState = sanitizeRoomStateForBroadcast(stateWithClue);
+
+    expect(sharedState.activeHidingClue).toEqual({
+      imageId: 'secret-image',
+      bearing: 128,
+      imageUrl: 'https://images.example/secret.jpg',
+      neighborhoodHint: 'La Candelaria'
+    });
+    expect('lat' in sharedState.activeHidingClue!).toBeFalse();
+    expect('lng' in sharedState.activeHidingClue!).toBeFalse();
+  });
+
+  it('does not broadcast a hiding clue before seekers begin searching', () => {
+    const stateWithClue = {
+      ...state,
+      phase: 'HIDING' as const,
+      activeHidingClue: {
+        imageId: 'secret-image',
+        bearing: 128,
+        imageUrl: 'https://images.example/secret.jpg',
+        neighborhoodHint: 'La Candelaria'
+      }
+    };
+
+    expect(sanitizeRoomStateForBroadcast(stateWithClue).activeHidingClue).toBeNull();
   });
 
   it('reveals the exact spot when the game is finished', () => {

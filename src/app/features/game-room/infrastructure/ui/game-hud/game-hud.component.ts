@@ -13,6 +13,7 @@ import { TurnScoreSnapshot } from '../../../domain/models/last-turn-summary';
 @Component({
   selector: 'app-game-hud',
   imports: [CommonModule, RadarMapComponent],
+  host: { ngSkipHydration: 'true' },
   templateUrl: './game-hud.component.html',
   styleUrl: './game-hud.component.scss'
 })
@@ -21,6 +22,8 @@ export class GameHudComponent {
 
   readonly showMyHidingSpot = signal(false);
   readonly isRankingExpanded = signal(true);
+  readonly isHidingClueExpanded = signal(false);
+  readonly isHidingClueMinimized = signal(false);
   readonly visibleHidingSpot = computed(() => {
     if (
       this.gameRoom.phase() !== 'SEEKING' ||
@@ -232,6 +235,16 @@ export class GameHudComponent {
         this.showMyHidingSpot.set(false);
       }
     });
+    effect(() => {
+      if (
+        this.gameRoom.phase() !== 'SEEKING' ||
+        this.gameRoom.localRole() !== 'SEEKER' ||
+        !this.gameRoom.roomState()?.activeHidingClue
+      ) {
+        this.isHidingClueExpanded.set(false);
+        this.isHidingClueMinimized.set(false);
+      }
+    });
   }
 
   avatarUrl(
@@ -254,6 +267,14 @@ export class GameHudComponent {
 
   toggleMyHidingSpot(): void {
     this.showMyHidingSpot.update((visible) => !visible);
+  }
+
+  toggleHidingClueExpanded(): void {
+    this.isHidingClueExpanded.update((expanded) => !expanded);
+  }
+
+  toggleHidingClueMinimized(): void {
+    this.isHidingClueMinimized.update((minimized) => !minimized);
   }
 
   formatTime(totalSeconds: number): string {

@@ -7,6 +7,7 @@ import { GeoPoint } from '../../domain/models/geo-point';
 import { GeoPosition } from '../../domain/models/geo-position';
 import { HighlightedSeekerPath } from '../../domain/models/highlighted-seeker-path';
 import { LastTurnSummary, TurnScoreSnapshot } from '../../domain/models/last-turn-summary';
+import { HidingClue } from '../../domain/models/hiding-clue';
 import { Player } from '../../domain/models/player';
 import { PlayerRole } from '../../domain/models/player-role';
 import {
@@ -127,11 +128,27 @@ function isTurnScoreSnapshot(value: unknown): value is TurnScoreSnapshot {
   );
 }
 
+function isHidingClue(value: unknown): value is HidingClue {
+  return (
+    isRecord(value) &&
+    typeof value['imageId'] === 'string' &&
+    typeof value['bearing'] === 'number' &&
+    Number.isFinite(value['bearing']) &&
+    (value['imageUrl'] === null || typeof value['imageUrl'] === 'string') &&
+    (value['neighborhoodHint'] === null ||
+      typeof value['neighborhoodHint'] === 'string')
+  );
+}
+
 function isLastTurnSummary(value: unknown): value is LastTurnSummary {
   return (
     isRecord(value) &&
     Number.isInteger(value['turnNumber']) &&
     Number(value['turnNumber']) > 0 &&
+    typeof value['pointsEarned'] === 'number' &&
+    Number.isFinite(value['pointsEarned']) &&
+    value['pointsEarned'] >= 0 &&
+    typeof value['exactCornerBonus'] === 'boolean' &&
     (value['previousHider'] === null || isTurnScoreSnapshot(value['previousHider'])) &&
     (value['turnWinner'] === null || isTurnScoreSnapshot(value['turnWinner'])) &&
     (value['highlightedSeekerPath'] === null ||
@@ -185,6 +202,7 @@ function isRoomState(value: unknown): value is RoomState {
     Number.isInteger(value['currentTurnIndex']) &&
     Number(value['currentTurnIndex']) >= 0 &&
     (value['activeSearchZone'] === null || isSearchZone(value['activeSearchZone'])) &&
+    (value['activeHidingClue'] === null || isHidingClue(value['activeHidingClue'])) &&
     (value['hidingSpot'] === null || isGeoPosition(value['hidingSpot'])) &&
     (value['hiderId'] === null || typeof value['hiderId'] === 'string') &&
     (value['winnerId'] === null || typeof value['winnerId'] === 'string') &&
@@ -234,6 +252,15 @@ export function sanitizeRoomStateForBroadcast(state: RoomState): RoomState {
   return {
     ...state,
     hidingSpot: isActiveGame ? null : state.hidingSpot,
+    activeHidingClue:
+      state.phase === 'SEEKING' && state.activeHidingClue
+        ? {
+            imageId: state.activeHidingClue.imageId,
+            bearing: state.activeHidingClue.bearing,
+            imageUrl: state.activeHidingClue.imageUrl,
+            neighborhoodHint: state.activeHidingClue.neighborhoodHint
+          }
+        : null,
     players:
       isActiveGame
         ? state.players.map((player) =>

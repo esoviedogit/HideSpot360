@@ -6,6 +6,8 @@ import { StreetViewerPort } from './features/street-view/domain/ports/street-vie
 import { STREET_VIEWER_PORT } from './features/street-view/application/use-cases/street-viewer.tokens';
 import { RealtimeRoomPort } from './features/game-room/domain/ports/realtime-room.port';
 import { REALTIME_ROOM_PORT } from './features/game-room/application/use-cases/game-room.tokens';
+import { HidingCluePort } from './features/game-room/domain/ports/hiding-clue.port';
+import { HIDING_CLUE_PORT } from './features/game-room/application/use-cases/hiding-clue.token';
 import { provideRouter } from '@angular/router';
 
 describe('AppComponent', () => {
@@ -32,12 +34,22 @@ describe('AppComponent', () => {
     ]);
     realtimePort.leaveRoom.and.resolveTo();
     realtimePort.onRoomEvent.and.returnValue(() => {});
+    const hidingCluePort = jasmine.createSpyObj<HidingCluePort>('HidingCluePort', [
+      'getHidingClue'
+    ]);
+    hidingCluePort.getHidingClue.and.resolveTo({
+      imageId: 'image',
+      bearing: 0,
+      imageUrl: null,
+      neighborhoodHint: null
+    });
 
     await TestBed.configureTestingModule({
       imports: [AppComponent],
       providers: [
         provideRouter([]),
-        { provide: REALTIME_ROOM_PORT, useValue: realtimePort }
+        { provide: REALTIME_ROOM_PORT, useValue: realtimePort },
+        { provide: HIDING_CLUE_PORT, useValue: hidingCluePort }
       ]
     })
       .overrideComponent(StreetViewerComponent, {

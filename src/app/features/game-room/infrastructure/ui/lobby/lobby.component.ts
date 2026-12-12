@@ -1,7 +1,8 @@
 import { CommonModule } from '@angular/common';
-import { Component } from '@angular/core';
+import { AfterViewInit, Component, DestroyRef, ElementRef, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { PlatformService } from '../../../../../core/services/platform.service';
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
 import {
@@ -20,7 +21,9 @@ import {
   templateUrl: './lobby.component.html',
   styleUrl: './lobby.component.scss'
 })
-export class LobbyComponent {
+export class LobbyComponent implements AfterViewInit {
+  @ViewChild('nicknameInput') private nicknameInput?: ElementRef<HTMLInputElement>;
+
   readonly searchRadiusOptions = SEARCH_RADIUS_OPTIONS;
   readonly avatarStyles = [
     { value: 'adventurer', label: 'Explorador' },
@@ -37,6 +40,8 @@ export class LobbyComponent {
   copied = false;
   copyError = '';
   private randomAvatarSeed: string | null = null;
+  private viewInitialized = false;
+  private shouldFocusNickname = false;
 
   get avatarSeed(): string {
     return this.randomAvatarSeed ?? (this.nickname.trim() || 'HideSpot360');
@@ -49,9 +54,24 @@ export class LobbyComponent {
   constructor(
     readonly gameRoom: GameRoomFacade,
     route: ActivatedRoute,
-    private readonly platform: PlatformService
+    private readonly platform: PlatformService,
+    destroyRef: DestroyRef
   ) {
-    this.roomCodeInput = route.snapshot.queryParamMap.get('room')?.toUpperCase() ?? '';
+    route.queryParamMap.pipe(takeUntilDestroyed(destroyRef)).subscribe((params) => {
+      const code = params.get('room');
+      if (code === null) {
+        return;
+      }
+
+      this.roomCodeInput = this.normalizeRoomCode(code);
+      this.shouldFocusNickname = this.roomCodeInput.length > 0;
+      this.focusNicknameIfReady();
+    });
+  }
+
+  ngAfterViewInit(): void {
+    this.viewInitialized = true;
+    this.focusNicknameIfReady();
   }
 
   createRoom(): void {
@@ -74,6 +94,10 @@ export class LobbyComponent {
 
   selectAvatarStyle(style: AvatarStyle): void {
     this.avatarStyle = style;
+  }
+
+  onRoomCodeInputChange(code: string): void {
+    this.roomCodeInput = this.normalizeRoomCode(code);
   }
 
   regenerateAvatarSeed(): void {
@@ -115,5 +139,22 @@ export class LobbyComponent {
       hideSeconds: Number(this.hideSeconds),
       seekSeconds: Number(this.seekSeconds)
     };
+  }
+
+  private normalizeRoomCode(code: string): string {
+    return code.trim().replace(/\s+/g, '').toUpperCase();
+  }
+
+  private focusNicknameIfReady(): void {
+    if (
+      !this.shouldFocusNickname ||
+      !this.viewInitialized ||
+      !this.platform.isBrowser()
+    ) {
+      return;
+    }
+
+    this.shouldFocusNickname = false;
+    requestAnimationFrame(() => this.nicknameInput?.nativeElement.focus());
   }
 }

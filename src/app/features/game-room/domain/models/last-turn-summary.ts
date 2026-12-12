@@ -17,6 +17,8 @@ export interface TurnScoreSnapshot {
 
 export interface LastTurnSummary {
   turnNumber: number;
+  pointsEarned: number;
+  exactCornerBonus: boolean;
   previousHider: TurnScoreSnapshot | null;
   turnWinner: TurnScoreSnapshot | null;
   highlightedSeekerPath: HighlightedSeekerPath | null;

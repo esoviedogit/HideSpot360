@@ -33,6 +33,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
   private locationHandler?: (position: GeoPosition) => void;
   private captureHandler?: () => void;
   private spottedPulseFrame?: number;
+  private selectedClickFrame?: number;
   private hidingSpotPositionKey: string | null = null;
   private spottedHiderPositionKey: string | null = null;
   private hidingSpotViewSignature: string | null = null;
@@ -152,21 +153,57 @@ export class OpenLayersMapAdapter implements RadarMapPort {
         }),
         new VectorLayer({
           source: this.selectedPanoramaSource,
-          style: new Style({
-            image: new CircleStyle({
-              radius: 12,
-              fill: new Fill({ color: '#14b8a6' }),
-              stroke: new Stroke({ color: '#ffffff', width: 3 })
-            }),
-            text: new Text({
-              text: '360',
-              offsetY: -25,
-              fill: new Fill({ color: '#ffffff' }),
-              stroke: new Stroke({ color: 'rgba(0,0,0,0.8)', width: 3 }),
-              font: 'bold 11px sans-serif'
-            }),
-            zIndex: 20
-          })
+          style: (feature) => {
+            if (feature.get('kind') === 'connector') {
+              return new Style({
+                stroke: new Stroke({
+                  color: 'rgba(20, 184, 166, 0.72)',
+                  width: 2,
+                  lineDash: [4, 4]
+                }),
+                zIndex: 10
+              });
+            }
+            if (feature.get('kind') === 'click') {
+              const phase = ((Date.now() - Number(feature.get('startedAt'))) % 600) / 600;
+              return new Style({
+                image: new CircleStyle({
+                  radius: 5 + phase * 7,
+                  fill: new Fill({ color: `rgba(20, 184, 166, ${0.22 * (1 - phase)})` }),
+                  stroke: new Stroke({
+                    color: `rgba(20, 184, 166, ${0.9 * (1 - phase)})`,
+                    width: 2
+                  })
+                }),
+                zIndex: 22
+              });
+            }
+            if (feature.get('kind') === 'snapped-point') {
+              return new Style({
+                image: new CircleStyle({
+                  radius: 4,
+                  fill: new Fill({ color: '#14b8a6' }),
+                  stroke: new Stroke({ color: '#ffffff', width: 1.5 })
+                }),
+                zIndex: 12
+              });
+            }
+            return new Style({
+              image: new CircleStyle({
+                radius: 12,
+                fill: new Fill({ color: '#14b8a6' }),
+                stroke: new Stroke({ color: '#ffffff', width: 3 })
+              }),
+              text: new Text({
+                text: '360',
+                offsetY: Number(feature.get('labelOffsetY') ?? -25),
+                fill: new Fill({ color: '#ffffff' }),
+                stroke: new Stroke({ color: 'rgba(0,0,0,0.8)', width: 3 }),
+                font: 'bold 11px sans-serif'
+              }),
+              zIndex: 20
+            });
+          }
         }),
         new VectorLayer({
           source: this.spottedHiderSource,
@@ -181,7 +218,9 @@ export class OpenLayersMapAdapter implements RadarMapPort {
                 src: avatarUrl,
                 crossOrigin: 'anonymous',
                 scale: 0.34,
-                anchor: [0.5, 0.5]
+                anchor: [0.5, 0.5],
+                anchorXUnits: 'fraction',
+                anchorYUnits: 'fraction'
               });
               this.avatarIcons.set(avatarUrl, icon);
             }
@@ -227,8 +266,12 @@ export class OpenLayersMapAdapter implements RadarMapPort {
         return;
       }
 
-      const [lng, lat] = toLonLat(event.coordinate);
-      this.locationHandler?.({ lat, lng });
+      const clickCoordinate =
+        event.originalEvent instanceof MouseEvent
+          ? map.getEventCoordinate(event.originalEvent)
+          : event.coordinate;
+      const [clickedLng, clickedLat] = toLonLat(clickCoordinate);
+      this.locationHandler?.({ lat: clickedLat, lng: clickedLng });
     });
   }
 
@@ -423,17 +466,53 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     }
   }
 
-  setSelectedPanorama(position: GeoPosition | null): void {
+  setSelectedPanorama(position: GeoPosition | null, clickedPosition?: GeoPosition): void {
+    this.stopSelectedClickAnimation();
     this.selectedPanoramaSource.clear();
     if (!position) {
       return;
     }
 
-    this.selectedPanoramaSource.addFeature(
-      new Feature({
+    if (
+      clickedPosition &&
+      this.positionKey(clickedPosition) !== this.positionKey(position)
+    ) {
+      const connector = new Feature({
+        geometry: new LineString([
+          fromLonLat([clickedPosition.lng, clickedPosition.lat]),
+          fromLonLat([position.lng, position.lat])
+        ])
+      });
+      connector.set('kind', 'connector');
+      this.selectedPanoramaSource.addFeature(connector);
+
+      const clickPoint = new Feature({
+        geometry: new Point(fromLonLat([clickedPosition.lng, clickedPosition.lat]))
+      });
+      clickPoint.setProperties({ kind: 'click', startedAt: Date.now() });
+      this.selectedPanoramaSource.addFeature(clickPoint);
+
+      const snappedPoint = new Feature({
         geometry: new Point(fromLonLat([position.lng, position.lat]))
-      })
-    );
+      });
+      snappedPoint.set('kind', 'snapped-point');
+      this.selectedPanoramaSource.addFeature(snappedPoint);
+      this.animateSelectedClick();
+    }
+
+    const panorama = new Feature({
+      geometry: new Point(
+        fromLonLat([
+          clickedPosition?.lng ?? position.lng,
+          clickedPosition?.lat ?? position.lat
+        ])
+      )
+    });
+    panorama.setProperties({
+      kind: 'panorama',
+      labelOffsetY: clickedPosition || !position.imageId ? 25 : -25
+    });
+    this.selectedPanoramaSource.addFeature(panorama);
   }
 
   updateSize(): void {
@@ -448,6 +527,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       cancelAnimationFrame(this.spottedPulseFrame);
       this.spottedPulseFrame = undefined;
     }
+    this.stopSelectedClickAnimation();
     this.map?.setTarget(undefined);
     this.map = undefined;
     this.playersSource.clear();
@@ -482,6 +562,32 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       this.spottedPulseFrame = requestAnimationFrame(renderFrame);
     };
     this.spottedPulseFrame = requestAnimationFrame(renderFrame);
+  }
+
+  private animateSelectedClick(): void {
+    if (this.selectedClickFrame !== undefined) {
+      return;
+    }
+    const renderFrame = (): void => {
+      const clickPoint = this.selectedPanoramaSource
+        .getFeatures()
+        .find((feature) => feature.get('kind') === 'click');
+      if (!this.map || !clickPoint) {
+        this.selectedClickFrame = undefined;
+        return;
+      }
+      clickPoint.changed();
+      this.map.render();
+      this.selectedClickFrame = requestAnimationFrame(renderFrame);
+    };
+    this.selectedClickFrame = requestAnimationFrame(renderFrame);
+  }
+
+  private stopSelectedClickAnimation(): void {
+    if (this.selectedClickFrame !== undefined) {
+      cancelAnimationFrame(this.selectedClickFrame);
+      this.selectedClickFrame = undefined;
+    }
   }
 
   private fitSearchZoneIfNeeded(): void {
@@ -519,7 +625,9 @@ export class OpenLayersMapAdapter implements RadarMapPort {
         src: avatarUrl,
         crossOrigin: 'anonymous',
         scale: 0.45,
-        anchor: [0.5, 0.5]
+        anchor: [0.5, 0.5],
+        anchorXUnits: 'fraction',
+        anchorYUnits: 'fraction'
       });
       this.avatarIcons.set(avatarUrl, icon);
     }

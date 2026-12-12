@@ -3,10 +3,16 @@ import { GameRoomFacade } from './game-room.facade';
 import { REALTIME_ROOM_PORT } from './game-room.tokens';
 import { Player } from '../../domain/models/player';
 import { RealtimeRoomPort, RoomEvent } from '../../domain/ports/realtime-room.port';
+import { HidingCluePort } from '../../domain/ports/hiding-clue.port';
+import { HIDING_CLUE_PORT } from './hiding-clue.token';
+
+const latitudeOffsetForMeters = (meters: number): number =>
+  (meters / 6_371_000) * (180 / Math.PI);
 
 describe('GameRoomFacade', () => {
   let facade: GameRoomFacade;
   let realtimePort: jasmine.SpyObj<RealtimeRoomPort>;
+  let hidingCluePort: jasmine.SpyObj<HidingCluePort>;
   let publishRoomEvent: (event: RoomEvent) => void = () => {};
 
   beforeEach(() => {
@@ -19,6 +25,9 @@ describe('GameRoomFacade', () => {
       'updatePlayerPresence',
       'onRoomEvent'
     ]);
+    hidingCluePort = jasmine.createSpyObj<HidingCluePort>('HidingCluePort', [
+      'getHidingClue'
+    ]);
     realtimePort.joinRoom.and.callFake(async (_roomCode: string, player: Player) => ({
       players: [player]
     }));
@@ -26,13 +35,22 @@ describe('GameRoomFacade', () => {
     realtimePort.broadcastGameState.and.resolveTo();
     realtimePort.broadcastCaptureAttempt.and.resolveTo();
     realtimePort.updatePlayerPresence.and.resolveTo();
+    hidingCluePort.getHidingClue.and.callFake(async (position) => ({
+      imageId: position.imageId ?? '',
+      bearing: position.bearing ?? 0,
+      imageUrl: 'https://images.example/hiding-clue.jpg',
+      neighborhoodHint: 'Centro'
+    }));
     realtimePort.onRoomEvent.and.callFake((handler) => {
       publishRoomEvent = handler;
       return () => {};
     });
 
     TestBed.configureTestingModule({
-      providers: [{ provide: REALTIME_ROOM_PORT, useValue: realtimePort }]
+      providers: [
+        { provide: REALTIME_ROOM_PORT, useValue: realtimePort },
+        { provide: HIDING_CLUE_PORT, useValue: hidingCluePort }
+      ]
     });
     facade = TestBed.inject(GameRoomFacade);
   });
@@ -130,6 +148,7 @@ describe('GameRoomFacade', () => {
       type: 'presence',
       players: [{ ...host, role: 'SEEKER' }, hider]
     });
+
     const state = facade.roomState()!;
     publishRoomEvent({
       type: 'game-state',
@@ -149,7 +168,7 @@ describe('GameRoomFacade', () => {
 
     const seekerPosition = {
       imageId: 'nearby-image',
-      lat: hidingSpot.lat + 0.00001,
+      lat: hidingSpot.lat + latitudeOffsetForMeters(99),
       lng: hidingSpot.lng,
       bearing: 0
     };
@@ -167,7 +186,7 @@ describe('GameRoomFacade', () => {
     ).toEqual(seekerPosition);
     expect(
       facade.roomState()?.players.find((player) => player.id === host.id)?.closestDistanceMeters
-    ).toBeLessThan(2);
+    ).toBeLessThan(100);
     expect(
       facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory
     ).toEqual([{ lat: seekerPosition.lat, lng: seekerPosition.lng }]);
@@ -181,7 +200,7 @@ describe('GameRoomFacade', () => {
 
     facade.updateSeekerPosition({
       ...seekerPosition,
-      lat: seekerPosition.lat + 0.00001
+      lat: hidingSpot.lat + latitudeOffsetForMeters(100.5)
     });
     expect(
       facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory.length
@@ -197,6 +216,169 @@ describe('GameRoomFacade', () => {
       facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory.length
     ).toBe(2);
   });
+
+  it('loads the visual and neighborhood clues after entering seeking', async () => {
+    await facade.createRoom('Host');
+    const host = facade.localPlayer()!;
+    const guest: Player = {
+      id: 'guest-player',
+      nickname: 'Guest',
+      avatarStyle: 'adventurer',
+      avatarSeed: 'Guest',
+      isHost: false,
+      role: null,
+      position: null,
+      closestPosition: null,
+      closestDistanceMeters: null,
+      pathHistory: [],
+      roundScore: 0,
+      totalScore: 0
+    };
+    publishRoomEvent({ type: 'presence', players: [host, guest] });
+    facade.startGame();
+    const hidingPosition = {
+      imageId: 'confirmed-mapillary-image',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 127
+    };
+    facade.updateSeekerPosition(hidingPosition);
+    facade.confirmHidingSpot();
+
+    expect(facade.phase()).toBe('SEEKING');
+    expect(facade.roomState()?.activeHidingClue).toEqual({
+      imageId: hidingPosition.imageId,
+      bearing: hidingPosition.bearing,
+      imageUrl: null,
+      neighborhoodHint: null
+    });
+    expect(realtimePort.broadcastGameState).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        phase: 'SEEKING',
+        activeHidingClue: jasmine.objectContaining({
+          imageId: hidingPosition.imageId,
+          bearing: hidingPosition.bearing,
+          imageUrl: null,
+          neighborhoodHint: null
+        })
+      })
+    );
+    await Promise.resolve();
+
+    expect(hidingCluePort.getHidingClue).toHaveBeenCalledWith(hidingPosition);
+    expect(facade.roomState()?.activeHidingClue).toEqual({
+      imageId: hidingPosition.imageId,
+      bearing: hidingPosition.bearing,
+      imageUrl: 'https://images.example/hiding-clue.jpg',
+      neighborhoodHint: 'Centro'
+    });
+    expect(realtimePort.broadcastGameState).toHaveBeenCalledWith(
+      jasmine.objectContaining({
+        phase: 'SEEKING',
+        activeHidingClue: jasmine.objectContaining({
+          imageId: hidingPosition.imageId,
+          bearing: hidingPosition.bearing,
+          imageUrl: 'https://images.example/hiding-clue.jpg',
+          neighborhoodHint: 'Centro'
+        })
+      })
+    );
+  });
+
+  it('awards the exact-corner bonus when the captured seeker is on the hider image', async () => {
+    await facade.createRoom('Hider');
+    const hider = facade.localPlayer()!;
+    const seeker: Player = {
+      id: 'seeker-player',
+      nickname: 'Seeker',
+      avatarStyle: 'adventurer',
+      avatarSeed: 'Seeker',
+      isHost: false,
+      role: null,
+      position: null,
+      closestPosition: null,
+      closestDistanceMeters: null,
+      pathHistory: [],
+      roundScore: 0,
+      totalScore: 0
+    };
+    publishRoomEvent({ type: 'presence', players: [hider, seeker] });
+    facade.startGame();
+    const hidingPosition = {
+      imageId: 'same-corner-image',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 75
+    };
+    facade.updateSeekerPosition(hidingPosition);
+    facade.confirmHidingSpot();
+    publishRoomEvent({
+      type: 'capture-attempt',
+      playerId: seeker.id,
+      position: { ...hidingPosition, bearing: 120 }
+    });
+
+    const summary = facade.roomState()?.lastTurnSummary;
+    expect(summary?.exactCornerBonus).toBeTrue();
+    expect(summary?.pointsEarned).toBeGreaterThanOrEqual(1300);
+    expect(facade.captureCelebration()?.exactCornerBonus).toBeTrue();
+    expect(facade.captureCelebration()?.pointsEarned).toBe(summary?.pointsEarned);
+  });
+
+  it('shows a capture celebration for 1500ms without delaying the next turn', fakeAsync(() => {
+    facade.createRoom('Hider');
+    flushMicrotasks();
+    const hiderPosition = {
+      imageId: 'capture-celebration-image',
+      lat: 7.8939,
+      lng: -72.5078,
+      bearing: 0
+    };
+    const seeker: Player = {
+      id: 'seeker-player',
+      nickname: 'Seeker',
+      avatarStyle: 'adventurer',
+      avatarSeed: 'Seeker',
+      isHost: false,
+      role: null,
+      position: null,
+      closestPosition: null,
+      closestDistanceMeters: null,
+      pathHistory: [],
+      roundScore: 0,
+      totalScore: 0
+    };
+    publishRoomEvent({ type: 'presence', players: [facade.localPlayer()!, seeker] });
+    facade.startGame();
+    facade.updateSeekerPosition(hiderPosition);
+    facade.confirmHidingSpot();
+
+    publishRoomEvent({
+      type: 'capture-attempt',
+      playerId: seeker.id,
+      position: hiderPosition
+    });
+
+    expect(facade.phase()).toBe('HIDING');
+    expect(facade.roomState()?.currentTurnIndex).toBe(1);
+    expect(facade.captureCelebration()).toEqual(
+      jasmine.objectContaining({
+        winnerNickname: seeker.nickname,
+        hiderNickname: 'Hider',
+        pointsEarned: jasmine.any(Number),
+        isLocalWinner: false
+      })
+    );
+    expect(facade.captureCelebration()?.winnerAvatarUrl).toContain('adventurer');
+
+    tick(1499);
+    expect(facade.captureCelebration()).not.toBeNull();
+    tick(1);
+    expect(facade.captureCelebration()).toBeNull();
+
+    facade.leaveRoom();
+    flushMicrotasks();
+  }));
 
   it('allows only the first in-range seeker capture attempt to win', async () => {
     await facade.createRoom('Host');
@@ -256,7 +438,10 @@ describe('GameRoomFacade', () => {
     });
     expect(facade.phase()).toBe('SEEKING');
 
-    const firstPosition = { lat: hidingSpot.lat + 0.00019, lng: hidingSpot.lng };
+    const firstPosition = {
+      lat: hidingSpot.lat + latitudeOffsetForMeters(99.5),
+      lng: hidingSpot.lng
+    };
     publishRoomEvent({
       type: 'capture-attempt',
       playerId: firstSeeker.id,

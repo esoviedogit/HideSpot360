@@ -42,6 +42,34 @@ describe('ScoreCalculatorService', () => {
     expect(scores.get('hider')).toBe(600);
   });
 
+  it('awards the exact-corner bonus when seeker and hider share the same image', () => {
+    const scores = service.calculateRoundScores(
+      [player('winner', 'SEEKER'), player('hider', 'HIDER')],
+      {
+        type: 'SEEKER_FOUND',
+        winnerId: 'winner',
+        remainingSeekSeconds: 30,
+        totalSeekSeconds: 180,
+        hiderImageId: 'same-image',
+        seekerImageId: 'same-image'
+      }
+    );
+    const differentCornerScores = service.calculateRoundScores(
+      [player('winner', 'SEEKER'), player('hider', 'HIDER')],
+      {
+        type: 'SEEKER_FOUND',
+        winnerId: 'winner',
+        remainingSeekSeconds: 30,
+        totalSeekSeconds: 180,
+        hiderImageId: 'hider-image',
+        seekerImageId: 'seeker-image'
+      }
+    );
+
+    expect(scores.get('winner')).toBe(1450);
+    expect(differentCornerScores.get('winner')).toBe(1150);
+  });
+
   it('awards the timeout stealth bonus only when every seeker stayed at least 100m away', () => {
     const stealthScores = service.calculateRoundScores(
       [player('seeker', 'SEEKER', null), player('hider', 'HIDER')],

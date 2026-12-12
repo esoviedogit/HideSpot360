@@ -6,6 +6,7 @@ import { PlayerRole } from './player-role';
 import { SearchZone } from './search-zone';
 import { HighlightedSeekerPath } from './highlighted-seeker-path';
 import { LastTurnSummary } from './last-turn-summary';
+import { HidingClue } from './hiding-clue';
 
 export interface RoomState {
   roomCode: string;
@@ -15,6 +16,7 @@ export interface RoomState {
   turnQueue: string[];
   currentTurnIndex: number;
   activeSearchZone: SearchZone | null;
+  activeHidingClue: HidingClue | null;
   hidingSpot: GeoPosition | null;
   hiderId: string | null;
   winnerId: string | null;

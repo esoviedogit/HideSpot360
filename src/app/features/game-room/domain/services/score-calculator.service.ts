@@ -7,6 +7,8 @@ export type RoundScoreOutcome =
       winnerId: string;
       remainingSeekSeconds: number;
       totalSeekSeconds: number;
+      hiderImageId?: string | null;
+      seekerImageId?: string | null;
     }
   | { type: 'HIDER_SURVIVED' };
 
@@ -25,7 +27,12 @@ export class ScoreCalculatorService {
       );
       const winner = seekers.find((player) => player.id === outcome.winnerId);
       if (winner) {
-        scores.set(winner.id, 1000 + remainingSeconds * 5);
+        const exactCornerBonus =
+          outcome.hiderImageId !== null &&
+          outcome.hiderImageId !== undefined &&
+          outcome.hiderImageId.length > 0 &&
+          outcome.seekerImageId === outcome.hiderImageId;
+        scores.set(winner.id, 1000 + remainingSeconds * 5 + (exactCornerBonus ? 300 : 0));
       }
 
       for (const seeker of seekers) {

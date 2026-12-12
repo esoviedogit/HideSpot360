@@ -12,6 +12,7 @@
       <label class="field-label" for="nickname">Tu apodo</label>
       <input
         id="nickname"
+        #nicknameInput
         class="text-field"
         name="nickname"
         [(ngModel)]="nickname"
@@ -44,14 +45,7 @@
       </section>
 
       <div class="action-grid">
-        <button
-          class="primary-button"
-          type="button"
-          [disabled]="gameRoom.isBusy()"
-          (click)="createRoom()"
-        >
-          {{ gameRoom.isBusy() ? 'Conectando…' : 'Crear sala' }}
-        </button>
+
         <div class="join-row">
           <input
             class="text-field code-field"
@@ -60,17 +54,27 @@
             maxlength="6"
             placeholder="Código"
             aria-label="Código de sala"
-            (ngModelChange)="roomCodeInput = $event.toUpperCase()"
+            (ngModelChange)="onRoomCodeInputChange($event)"
           />
-          <button
-            class="secondary-button"
-            type="button"
-            [disabled]="gameRoom.isBusy()"
-            (click)="joinRoom()"
-          >
-            Unirse
-          </button>
+
         </div>
+
+        <button
+          class="info-button"
+          type="button"
+          [disabled]="gameRoom.isBusy()"
+          (click)="joinRoom()"
+        >
+          Unirse
+        </button>
+        <button
+          class="primary-button"
+          type="button"
+          [disabled]="gameRoom.isBusy()"
+          (click)="createRoom()"
+        >
+          {{ gameRoom.isBusy() ? 'Conectando…' : 'Crear sala' }}
+        </button>
       </div>
     } @else {
       <header class="room-header">
@@ -91,7 +95,11 @@
       </div>
     }
 
-    @if (!gameRoom.roomState() || gameRoom.isHost()) {
+    @if (
+      gameRoom.roomState() &&
+      gameRoom.phase() === 'LOBBY' &&
+      gameRoom.isHost()
+    ) {
       <section class="settings-section">
         <div class="section-title">
           <span>Configuración</span>
@@ -144,8 +152,23 @@
           </label>
         </div>
       </section>
-    } @else {
-      <p class="guest-hint">El anfitrión elegirá el radio de búsqueda y la duración de la partida.</p>
+    }
+
+    @if (
+      gameRoom.roomState() &&
+      gameRoom.phase() === 'LOBBY' &&
+      !gameRoom.isHost()
+    ) {
+      <section class="settings-section guest-settings-summary" aria-label="Reglas de la sala">
+        <div class="section-title">
+          <span>Reglas de la sala</span>
+        </div>
+        <p class="guest-hint">
+          Radio: {{ gameRoom.roomState()?.settings?.searchRadiusMeters }} m
+          • Esconderse: {{ gameRoom.roomState()?.settings?.hideSeconds }}s
+          • Buscar: {{ gameRoom.roomState()?.settings?.seekSeconds }}s
+        </p>
+      </section>
     }
 
     @if (gameRoom.roomState()) {

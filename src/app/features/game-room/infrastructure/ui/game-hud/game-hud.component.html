@@ -1,3 +1,23 @@
+@if (gameRoom.captureCelebration(); as celebration) {
+  <div class="capture-celebration" role="status" aria-live="assertive">
+    <div class="capture-celebration-card">
+      <img [src]="celebration.winnerAvatarUrl" [alt]="'Avatar de ' + celebration.winnerNickname" />
+      <div class="capture-celebration-copy">
+        @if (celebration.isLocalWinner) {
+          <strong>🎯 ¡OBJETIVO CAPTURADO!</strong>
+        } @else {
+          <strong>🎯 ¡{{ celebration.winnerNickname }} LO ENCONTRÓ!</strong>
+        }
+        <small>{{ celebration.winnerNickname }} encontró a {{ celebration.hiderNickname }}</small>
+        @if (celebration.exactCornerBonus) {
+          <small class="exact-corner-bonus">🎯 ¡Misma esquina exacta! +300 pts</small>
+        }
+      </div>
+      <span class="capture-celebration-points">+{{ celebration.pointsEarned }} PTS</span>
+    </div>
+  </div>
+}
+
 @if (
   gameRoom.roomState() &&
   (gameRoom.phase() === 'HIDING' || gameRoom.phase() === 'SEEKING')
@@ -8,6 +28,7 @@
     [center]="radarCenter()"
     [activeSearchZone]="gameRoom.roomState()?.activeSearchZone ?? null"
     [players]="radarPlayers()"
+    [localPlayerId]="gameRoom.localPlayer()?.id ?? null"
     [hidingSpot]="visibleHidingSpot()"
     [spottedHiderPosition]="gameRoom.spottedHiderPosition()"
     [hiderAvatarUrl]="currentHiderAvatarUrl()"
@@ -50,6 +71,11 @@
       <p class="game-hud-turn-banner" [class.hider-banner]="gameRoom.localRole() === 'HIDER'">
         {{ hidingBanner() }}
       </p>
+      @if (gameRoom.localRole() === 'HIDER') {
+        <p class="hiding-angle-hint">
+          El ángulo hacia donde mires al confirmar será la foto pista para los buscadores.
+        </p>
+      }
     }
 
     @if (gameRoom.localRole() === 'SEEKER' && gameRoom.phase() === 'SEEKING') {
@@ -104,7 +130,11 @@
     gameRoom.phase() === 'SEEKING' ||
     gameRoom.phase() === 'TURN_SUMMARY')
 ) {
-  <aside class="live-ranking-panel" [class.minimized]="!isRankingExpanded()">
+  <aside
+    class="live-ranking-panel"
+    [class.minimized]="!isRankingExpanded()"
+    [class.clue-expanded]="isHidingClueExpanded() && !isHidingClueMinimized()"
+  >
     <header class="ranking-panel-header">
       <div>
         <strong>Ranking en vivo</strong>
@@ -159,6 +189,42 @@
         </section>
       }
     }
+    @if (
+      gameRoom.phase() === 'SEEKING' &&
+      gameRoom.localRole() === 'SEEKER' &&
+      gameRoom.roomState()?.activeHidingClue;
+      as clue
+    ) {
+      <section class="hiding-clue-card">
+        <header class="hiding-clue-header">
+          <strong>Foto pista</strong>
+          <button
+            type="button"
+            [attr.aria-label]="isHidingClueMinimized() ? 'Mostrar pista' : 'Minimizar pista'"
+            (click)="toggleHidingClueMinimized()"
+          >
+            {{ isHidingClueMinimized() ? '+' : '−' }}
+          </button>
+        </header>
+        @if (!isHidingClueMinimized()) {
+          @if (clue.imageUrl) {
+            <button
+              class="hiding-clue-photo"
+              type="button"
+              [attr.aria-label]="isHidingClueExpanded() ? 'Contraer foto pista' : 'Ampliar foto pista'"
+              (click)="toggleHidingClueExpanded()"
+            >
+              <img [src]="clue.imageUrl" alt="Vista 360° desde el escondite" />
+            </button>
+          } @else {
+            <div class="hiding-clue-placeholder">Cargando foto pista…</div>
+          }
+          @if (clue.neighborhoodHint) {
+            <p class="hiding-clue-location">📍 Zona aprox: {{ clue.neighborhoodHint }}</p>
+          }
+        }
+      </section>
+    }
   </aside>
 }
 
@@ -191,6 +257,9 @@
         de {{ gameRoom.roomState()?.turnQueue?.length ?? 0 }}
         · Se escondió {{ gameRoom.roomState()?.lastTurnSummary?.previousHider?.nickname ?? currentHiderName() }}
       </p>
+      @if (gameRoom.roomState()?.lastTurnSummary?.exactCornerBonus) {
+        <p class="exact-corner-summary">🎯 ¡Misma esquina exacta! +300 pts</p>
+      }
       <div class="result-layout">
         <div class="result-map">
           <app-radar-map

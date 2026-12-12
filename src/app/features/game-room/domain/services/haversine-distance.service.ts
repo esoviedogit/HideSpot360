@@ -9,7 +9,7 @@ export type ProximityLevel =
   | 'CALIENTE'
   | 'AVISTADO';
 
-export const SIGHTING_RADIUS_METERS = 35;
+export const SIGHTING_RADIUS_METERS = 100;
 
 export interface ProximityResult {
   distanceMeters: number;
