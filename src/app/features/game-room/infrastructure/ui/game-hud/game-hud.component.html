@@ -50,6 +50,15 @@
         <span class="timer-icon">◷</span>
         {{ formatTime(gameRoom.secondsRemaining()) }}
       </div>
+      <button
+        class="sound-toggle"
+        type="button"
+        [attr.aria-label]="gameSound.isMuted() ? 'Activar sonidos' : 'Silenciar sonidos'"
+        [attr.title]="gameSound.isMuted() ? 'Activar sonidos' : 'Silenciar sonidos'"
+        (click)="gameSound.toggleMute()"
+      >
+        {{ gameSound.isMuted() ? '🔇' : '🔊' }}
+      </button>
       <div class="role-badge" [class.seeker]="gameRoom.localRole() === 'SEEKER'">
         {{ gameRoom.localRole() === 'HIDER' ? 'TE ESCONDES' : 'BUSCAS' }}
       </div>

@@ -11,12 +11,30 @@
 }
 
 .lobby-card {
+  position: relative;
   padding: 22px;
   border: 1px solid rgba(255, 255, 255, 0.13);
   border-radius: 22px;
   background: rgba(13, 19, 31, 0.82);
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
   backdrop-filter: blur(20px);
+}
+
+.lobby-sound-toggle {
+  position: absolute;
+  z-index: 2;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  color: #f5f7fb;
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  font-size: 15px;
 }
 
 .lobby-header,

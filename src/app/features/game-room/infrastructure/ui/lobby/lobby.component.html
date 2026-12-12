@@ -1,5 +1,14 @@
 @if (!gameRoom.roomState() || gameRoom.phase() === 'LOBBY') {
   <aside class="lobby-card" aria-label="Sala multijugador">
+    <button
+      class="lobby-sound-toggle"
+      type="button"
+      [attr.aria-label]="gameSound.isMuted() ? 'Activar sonidos' : 'Silenciar sonidos'"
+      [attr.title]="gameSound.isMuted() ? 'Activar sonidos' : 'Silenciar sonidos'"
+      (click)="gameSound.toggleMute()"
+    >
+      {{ gameSound.isMuted() ? '🔇' : '🔊' }}
+    </button>
     @if (!gameRoom.roomState()) {
       <header class="lobby-header">
         <div class="brand-mark">H</div>

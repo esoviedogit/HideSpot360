@@ -16,6 +16,7 @@ import { Player } from '../../../domain/models/player';
 import { buildAvatarUrl } from '../../../../../shared/domain/avatar';
 import { GamePhase } from '../../../domain/models/game-phase';
 import { TurnScoreSnapshot } from '../../../domain/models/last-turn-summary';
+import { GameSoundService } from '../../../../../core/services/game-sound.service';
 
 const DEFAULT_RADAR_CENTER: GeoPosition = { lat: 7.1193, lng: -73.1227 };
 
@@ -249,7 +250,10 @@ export class GameHudComponent {
     }
   });
 
-  constructor(readonly gameRoom: GameRoomFacade) {
+  constructor(
+    readonly gameRoom: GameRoomFacade,
+    readonly gameSound: GameSoundService
+  ) {
     effect(() => {
       if (this.gameRoom.phase() !== 'SEEKING' || this.gameRoom.localRole() !== 'HIDER') {
         this.showMyHidingSpot.set(false);

@@ -73,6 +73,21 @@ h2 {
   color: #76edc2;
 }
 
+.sound-toggle {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  color: #f5f7fb;
+  background: rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  font-size: 15px;
+  pointer-events: auto;
+}
+
 .countdown.urgent {
   color: #ff7777;
   animation: pulse 900ms ease-in-out infinite alternate;

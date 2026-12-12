@@ -5,6 +5,7 @@ import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { PlatformService } from '../../../../../core/services/platform.service';
 import { NominatimLocationSearchService } from '../../../../../core/services/nominatim-location-search.service';
+import { GameSoundService } from '../../../../../core/services/game-sound.service';
 import { GameRoomFacade } from '../../../application/use-cases/game-room.facade';
 import {
   GameSettings,
@@ -73,6 +74,7 @@ export class LobbyComponent implements AfterViewInit {
     route: ActivatedRoute,
     private readonly platform: PlatformService,
     private readonly locationSearch: NominatimLocationSearchService,
+    readonly gameSound: GameSoundService,
     destroyRef: DestroyRef
   ) {
     route.queryParamMap.pipe(takeUntilDestroyed(destroyRef)).subscribe((params) => {

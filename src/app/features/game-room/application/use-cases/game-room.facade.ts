@@ -1,4 +1,5 @@
-import { DestroyRef, Inject, Injectable, computed, signal } from '@angular/core';
+import { DestroyRef, Inject, Injectable, computed, effect, signal } from '@angular/core';
+import { GameSoundService } from '../../../../core/services/game-sound.service';
 import {
   DEFAULT_GAME_SETTINGS,
   GameSettings,
@@ -153,10 +154,61 @@ export class GameRoomFacade {
     private readonly distanceService: HaversineDistanceService,
     private readonly scoreCalculator: ScoreCalculatorService,
     private readonly searchZoneService: SearchZoneService,
+    private readonly gameSound: GameSoundService,
     destroyRef: DestroyRef
   ) {
     this.unsubscribeRoomEvents = realtimeRoom.onRoomEvent((event) => this.handleRoomEvent(event));
+    let wasSpotted = false;
+    let lastCountdownTick = 0;
+    let lastCelebrationKey = '';
+    effect(() => {
+      const phase = this.phase();
+      const role = this.localRole();
+      const distance = this.distanceMeters();
+      if (phase === 'SEEKING' && role === 'SEEKER' && distance !== null) {
+        this.gameSound.playSonarPing(distance);
+      } else {
+        this.gameSound.stopSonar();
+      }
+    });
+    effect(() => {
+      const isSpotted = this.spottedHiderPosition() !== null;
+      if (isSpotted && !wasSpotted) {
+        this.gameSound.playSpottedAlert();
+      }
+      wasSpotted = isSpotted;
+    });
+    effect(() => {
+      const phase = this.phase();
+      const remaining = this.secondsRemaining();
+      if (
+        (phase === 'HIDING' || phase === 'SEEKING') &&
+        remaining > 0 &&
+        remaining <= 10 &&
+        remaining !== lastCountdownTick
+      ) {
+        lastCountdownTick = remaining;
+        this.gameSound.playCountdownTick();
+      } else if (remaining > 10) {
+        lastCountdownTick = 0;
+      }
+    });
+    effect(() => {
+      const celebration = this.captureCelebration();
+      if (celebration) {
+        const key = [
+          celebration.winnerNickname,
+          celebration.hiderNickname,
+          celebration.pointsEarned
+        ].join(':');
+        if (key !== lastCelebrationKey) {
+          lastCelebrationKey = key;
+          this.gameSound.playCaptureFanfare();
+        }
+      }
+    });
     destroyRef.onDestroy(() => {
+      this.gameSound.stopSonar();
       this.unsubscribeRoomEvents();
       this.stopTimer();
       this.clearCaptureCelebration();
