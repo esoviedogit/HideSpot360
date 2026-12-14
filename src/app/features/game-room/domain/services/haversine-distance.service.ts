@@ -11,6 +11,13 @@ export type ProximityLevel =
 
 export const SIGHTING_RADIUS_METERS = 100;
 
+export function getMinimumSeekerSpawnDistance(searchRadiusMeters: number): number {
+  if (!Number.isFinite(searchRadiusMeters) || searchRadiusMeters <= 0) {
+    return 180;
+  }
+  return Math.max(180, searchRadiusMeters * 0.45);
+}
+
 export interface ProximityResult {
   distanceMeters: number;
   level: ProximityLevel;

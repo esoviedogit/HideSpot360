@@ -129,12 +129,15 @@ export class GameRoomFacade {
   readonly captureCelebration = signal<CaptureCelebration | null>(null);
   readonly locationGuessFeedback = signal<{ distanceMeters: number; pointsEarned: number } | null>(null);
   readonly targetLocation = signal<GeoPosition | null>(null);
+  readonly seekerHasConfirmedLocation = signal(false);
+  readonly seekerHasActivelyMoved = signal(false);
   readonly canAttemptCapture = computed(() => {
     const distance = this.distanceMeters();
     return (
       this.phase() === 'SEEKING' &&
       this.localRole() === 'SEEKER' &&
       this.roomState()?.winnerId === null &&
+      (this.seekerHasConfirmedLocation() || this.seekerHasActivelyMoved()) &&
       distance !== null &&
       distance <= SIGHTING_RADIUS_METERS &&
       this.spottedHiderPosition() !== null
@@ -146,6 +149,7 @@ export class GameRoomFacade {
   private readonly currentPosition = signal<GeoPosition | null>(null);
   private readonly unsubscribeRoomEvents: () => void;
   private readonly connectedPlayerIds = new Set<string>();
+  private initialSeekerPosition: GeoPosition | null = null;
   private timer?: ReturnType<typeof setInterval>;
   private captureCelebrationTimer?: ReturnType<typeof setTimeout>;
   private lastCaptureCelebrationKey: string | null = null;
@@ -365,6 +369,9 @@ export class GameRoomFacade {
     const hiderId = turnQueue[0];
     this.clearCaptureCelebration();
     this.autoConfirmAttempted = false;
+    this.initialSeekerPosition = null;
+    this.seekerHasConfirmedLocation.set(false);
+    this.seekerHasActivelyMoved.set(false);
     this.currentPosition.set(null);
     this.distanceMeters.set(null);
     this.proximity.set(null);
@@ -466,6 +473,14 @@ export class GameRoomFacade {
       bearing: position.bearing
     };
     this.currentPosition.set(nextPosition);
+    if (!this.initialSeekerPosition) {
+      this.initialSeekerPosition = { ...nextPosition };
+    } else if (
+      this.distanceService.measure(this.initialSeekerPosition, nextPosition).distanceMeters >=
+      20
+    ) {
+      this.seekerHasActivelyMoved.set(true);
+    }
 
     const state = this.roomState();
     const player = this.localPlayer();
@@ -480,8 +495,19 @@ export class GameRoomFacade {
     if (target) {
       const result = this.distanceService.measure(nextPosition, target);
       this.distanceMeters.set(Math.round(result.distanceMeters));
-      this.proximity.set(result.level);
-      if (result.distanceMeters <= SIGHTING_RADIUS_METERS) {
+      const captureEvaluationUnlocked =
+        this.seekerHasConfirmedLocation() || this.seekerHasActivelyMoved();
+      const level = captureEvaluationUnlocked
+        ? result.level
+        : getProximityLevelBySearchRadius(
+            result.distanceMeters,
+            state.settings.searchRadiusMeters
+          );
+      this.proximity.set(level);
+      if (
+        captureEvaluationUnlocked &&
+        result.distanceMeters <= SIGHTING_RADIUS_METERS
+      ) {
         this.spottedHiderPosition.set(target);
       }
       if (closestDistanceMeters === null || result.distanceMeters < closestDistanceMeters) {
@@ -546,6 +572,7 @@ export class GameRoomFacade {
       return;
     }
 
+    this.seekerHasConfirmedLocation.set(true);
     this.updateSeekerPosition(position);
     const measurement = this.distanceService.measure(position, target);
     const level = getProximityLevelBySearchRadius(
@@ -566,7 +593,7 @@ export class GameRoomFacade {
       id: player.id,
       roundScore
     } as Player;
-    const players = mergePlayers(this.roomState()?.players ?? [], [updatedPlayer]);
+    const players = mergePlayers(this.players(), [updatedPlayer]);
     this.localPlayer.set(updatedPlayer);
     this.players.set(players);
     void this.publishState({
@@ -871,14 +898,28 @@ export class GameRoomFacade {
     }
 
     if (move.authoritative && move.playerId === this.localPlayer()?.id) {
+      const unlocked =
+        this.seekerHasConfirmedLocation() || this.seekerHasActivelyMoved();
       this.distanceMeters.set(
         move.distanceMeters === null || move.distanceMeters === undefined
           ? null
           : Math.round(move.distanceMeters)
       );
-      this.proximity.set(move.proximity ?? null);
+      if (unlocked) {
+        this.proximity.set(move.proximity ?? null);
+      } else if (move.distanceMeters !== null && move.distanceMeters !== undefined) {
+        this.proximity.set(
+          getProximityLevelBySearchRadius(
+            move.distanceMeters,
+            state.settings.searchRadiusMeters
+          )
+        );
+      } else {
+        this.proximity.set(null);
+      }
       const currentDistance = move.distanceMeters;
       this.spottedHiderPosition.set(
+        unlocked &&
         currentDistance !== null &&
           currentDistance !== undefined &&
           currentDistance <= SIGHTING_RADIUS_METERS
@@ -1119,6 +1160,9 @@ export class GameRoomFacade {
     this.locationGuessFeedback.set(null);
     this.targetLocation.set(null);
     this.resolvingTargetImageId = null;
+    this.initialSeekerPosition = null;
+    this.seekerHasConfirmedLocation.set(false);
+    this.seekerHasActivelyMoved.set(false);
     void this.publishState({
       ...state,
       phase: 'HIDING',
@@ -1449,6 +1493,9 @@ export class GameRoomFacade {
 
   private clearRoomState(): void {
     this.stopTimer();
+    this.initialSeekerPosition = null;
+    this.seekerHasConfirmedLocation.set(false);
+    this.seekerHasActivelyMoved.set(false);
     this.clearCaptureCelebration();
     this.connectedPlayerIds.clear();
     this.roomState.set(null);

@@ -243,6 +243,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     this.locationConfirmed.emit(position);
     await new Promise<void>((resolve) => setTimeout(resolve, 80));
 
+
     let level = this.seekerProximity;
     if (!level) {
       const targetLocation = this.hidingSpot ?? this.targetLocation;
@@ -375,6 +376,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     if (!this.map) {
       return;
     }
+    
 
     const finished = this.phase === 'FINISHED' || this.phase === 'TURN_SUMMARY';
     const approaches: ClosestApproach[] = finished
@@ -384,6 +386,7 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
             player.closestPosition === null ||
             player.closestDistanceMeters === null
           ) {
+            this.camera360Blocked.set(false);
             return [];
           }
           return [{
@@ -458,11 +461,12 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
 
     if (this.phase === 'SEEKING' && this.role === 'SEEKER') {
+      const candidatePosition = position;
       this.error.set(null);
-      this.pendingLocation.set(position);
-      this.selectedPlayerDisplayPosition = position;
+      this.pendingLocation.set(candidatePosition);
+      this.selectedPlayerDisplayPosition = candidatePosition;
       this.updateMap();
-      this.map?.setSelectedPanorama(position, position);
+      this.map?.setSelectedPanorama(candidatePosition, candidatePosition);
       return;
     }
 

@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@angular/core';
 import type { IViewer, KeyboardComponent, Viewer, ViewerOptions } from 'mapillary-js';
 import { MAPILLARY_TOKEN } from '../../../../core/config/mapillary-token';
 import { calculateDistanceMeters } from '../../../../shared/domain/services/geospatial-distance';
+import { pointInSearchCircle } from '../../../../shared/domain/services/geospatial-distance';
 import { PlayerPosition } from '../../domain/models/player-position';
 import { StreetViewerPort } from '../../domain/ports/street-viewer.port';
 
@@ -102,6 +103,12 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
           tilt = undefined;
         }
         const image = event.image;
+        if (
+          !Number.isFinite(image.lngLat.lat) ||
+          !Number.isFinite(image.lngLat.lng)
+        ) {
+          return;
+        }
 
         onPositionChanged({
           imageId: image.id,
@@ -212,7 +219,10 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
           isPano: image.is_pano === true
         };
       })
-      .filter((image) => image.distanceMeters <= radiusMeters)
+      .filter((image) =>
+        image.distanceMeters <= radiusMeters &&
+        pointInSearchCircle(image.position, { lat, lng }, radiusMeters)
+      )
       .sort((first, second) => first.distanceMeters - second.distanceMeters);
   }
 

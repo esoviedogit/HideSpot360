@@ -8,6 +8,7 @@ import { SearchZone } from '../../../game-room/domain/models/search-zone';
 import { DEFAULT_START_LOCATION_SELECTION } from '../../../../shared/domain/start-location';
 import type { StartLocationSelection } from '../../../../shared/domain/start-location';
 import { MapillaryStreetViewerAdapter } from '../adapters/mapillary-street-viewer.adapter';
+import { getMinimumSeekerSpawnDistance } from '../../../game-room/domain/services/haversine-distance.service';
 
 @Component({
   selector: 'app-street-viewer',
@@ -167,6 +168,49 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
     await this.locationUpdates;
   }
 
+  private offsetPosition(
+    origin: Pick<PlayerPosition, 'lat' | 'lng'>,
+    distanceMeters: number,
+    bearing: number
+  ): Pick<PlayerPosition, 'lat' | 'lng'> {
+    const earthRadius = 6_371_000;
+    const angularDistance = distanceMeters / earthRadius;
+    const latitude = origin.lat * Math.PI / 180;
+    const longitude = origin.lng * Math.PI / 180;
+    const targetLatitude = Math.asin(
+      Math.sin(latitude) * Math.cos(angularDistance) +
+      Math.cos(latitude) * Math.sin(angularDistance) * Math.cos(bearing)
+    );
+    const targetLongitude =
+      longitude +
+      Math.atan2(
+        Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(latitude),
+        Math.cos(angularDistance) - Math.sin(latitude) * Math.sin(targetLatitude)
+      );
+    return {
+      lat: targetLatitude * 180 / Math.PI,
+      lng: ((((targetLongitude * 180 / Math.PI) + 540) % 360) - 180)
+    };
+  }
+
+  private calculateDistance(
+    first: Pick<PlayerPosition, 'lat' | 'lng'>,
+    second: Pick<PlayerPosition, 'lat' | 'lng'>
+  ): number {
+    const toRadians = (degrees: number) => degrees * Math.PI / 180;
+    const latitudeDifference = toRadians(second.lat - first.lat);
+    const longitudeDifference = toRadians(second.lng - first.lng);
+    const firstLatitude = toRadians(first.lat);
+    const secondLatitude = toRadians(second.lat);
+    const haversine =
+      Math.sin(latitudeDifference / 2) ** 2 +
+      Math.cos(firstLatitude) *
+        Math.cos(secondLatitude) *
+        Math.sin(longitudeDifference / 2) ** 2;
+    return 2 * 6_371_000 *
+      Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
+  }
+
   private async moveToHidingStartLocation(turnIndex: number): Promise<void> {
     const selection = this.hiderStartLocation;
     const startKey = [
@@ -194,7 +238,7 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
           return;
         }
         this.viewerLocation = { lat: position.lat, lng: position.lng };
-        this.positionChanged.emit({ ...position, bearing: 0 });
+        this.positionChanged.emit({ ...position, bearing: position.bearing ?? 0 });
       } catch (error: unknown) {
         if (this.hidingTurnIndex === turnIndex) {
           this.errorHandler.handleError(error);
@@ -228,28 +272,48 @@ export class StreetViewerComponent implements AfterViewInit, OnChanges, OnDestro
     this.lastTeleportKey = searchKey;
     const generation = ++this.teleportGeneration;
     const initialRadius = Math.min(300, zone.radiusMeters);
-    const expandedRadius = zone.radiusMeters * 1.5;
 
     this.locationUpdates = this.locationUpdates.then(async () => {
       try {
-        let image = await this.streetViewer.findNearestImageNear(
-          zone.centerLat,
-          zone.centerLng,
-          initialRadius
-        );
+        const minimumDistanceMeters =
+          getMinimumSeekerSpawnDistance(zone.radiusMeters);
+        let image: PlayerPosition | null = null;
+        const hiderPosition = {
+          lat: zone.centerLat,
+          lng: zone.centerLng
+        };
+        for (let attempt = 0; attempt < 24 && !image; attempt += 1) {
+          const angle = Math.random() * Math.PI * 2;
+          const distanceFromHider =
+            minimumDistanceMeters +
+            Math.random() * Math.max(
+              40,
+              zone.radiusMeters - minimumDistanceMeters
+            );
+          const candidate = this.offsetPosition(
+            hiderPosition,
+            Math.min(distanceFromHider, zone.radiusMeters * 0.92),
+            angle
+          );
+          const candidateImage = await this.streetViewer.findNearestImageNear(
+            candidate.lat,
+            candidate.lng,
+            Math.max(initialRadius, 400)
+          );
+          if (
+            candidateImage &&
+            this.calculateDistance(candidateImage, hiderPosition) >
+              minimumDistanceMeters
+          ) {
+            image = candidateImage;
+          }
+        }
         if (
           generation !== this.teleportGeneration ||
           this.seekerSearchZone !== zone ||
           this.seekerTurnIndex !== turnIndex
         ) {
           return;
-        }
-        if (!image) {
-          image = await this.streetViewer.findNearestImageNear(
-            zone.centerLat,
-            zone.centerLng,
-            expandedRadius
-          );
         }
         if (!image) {
           throw new Error('No se encontró una imagen de Mapillary en la zona de búsqueda.');

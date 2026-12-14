@@ -118,4 +118,5 @@ describe('RadarMapComponent', () => {
       undefined
     );
   });
+
 });

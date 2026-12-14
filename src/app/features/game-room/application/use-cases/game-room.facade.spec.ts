@@ -178,9 +178,9 @@ describe('GameRoomFacade', () => {
 
     expect(facade.phase()).toBe('SEEKING');
     expect(facade.localRole()).toBe('SEEKER');
-    expect(facade.proximity()).toBe('AVISTADO');
-    expect(facade.spottedHiderPosition()).toEqual(hidingSpot);
-    expect(facade.canAttemptCapture()).toBeTrue();
+    expect(facade.proximity()).not.toBe('AVISTADO');
+    expect(facade.spottedHiderPosition()).toBeNull();
+    expect(facade.canAttemptCapture()).toBeFalse();
     expect(facade.roomState()?.winnerRole).toBeNull();
     expect(facade.roomState()?.currentTurnIndex).toBe(1);
     expect(
@@ -193,6 +193,12 @@ describe('GameRoomFacade', () => {
       facade.roomState()?.players.find((player) => player.id === host.id)?.pathHistory
     ).toEqual([{ lat: seekerPosition.lat, lng: seekerPosition.lng }]);
     expect(realtimePort.broadcastPlayerMove).toHaveBeenCalled();
+
+    void facade.confirmSeekerLocation(seekerPosition);
+    expect(facade.seekerHasConfirmedLocation()).toBeTrue();
+    expect(facade.proximity()).toBe('AVISTADO');
+    expect(facade.spottedHiderPosition()).toEqual(hidingSpot);
+    expect(facade.canAttemptCapture()).toBeTrue();
 
     facade.attemptCaptureHider();
     expect(realtimePort.broadcastCaptureAttempt).toHaveBeenCalledWith(

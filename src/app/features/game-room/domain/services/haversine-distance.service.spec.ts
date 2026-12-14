@@ -1,7 +1,8 @@
 import {
   calculateDistanceMeters,
   getProximityLevel,
-  getProximityLevelBySearchRadius
+  getProximityLevelBySearchRadius,
+  getMinimumSeekerSpawnDistance
 } from './haversine-distance.service';
 
 describe('HaversineDistanceService', () => {
@@ -26,5 +27,10 @@ describe('HaversineDistanceService', () => {
     expect(getProximityLevelBySearchRadius(400, 2000)).toBe('TIBIO');
     expect(getProximityLevelBySearchRadius(240, 2000)).toBe('TIBIO');
     expect(getProximityLevelBySearchRadius(200, 2000)).toBe('CALIENTE');
+  });
+
+  it('uses a safe minimum seeker spawn distance', () => {
+    expect(getMinimumSeekerSpawnDistance(500)).toBe(225);
+    expect(getMinimumSeekerSpawnDistance(200)).toBe(180);
   });
 });

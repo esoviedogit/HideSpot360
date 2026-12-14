@@ -21,3 +21,41 @@ export function calculateDistanceMeters(first: Coordinates, second: Coordinates)
 
   return 2 * EARTH_RADIUS_METERS * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
 }
+
+export function pointInPolygon(
+  point: Coordinates,
+  polygon: readonly (readonly [number, number])[]
+): boolean {
+  let inside = false;
+  for (
+    let index = 0, previous = polygon.length - 1;
+    index < polygon.length;
+    previous = index++
+  ) {
+    const currentPoint = polygon[index];
+    const previousPoint = polygon[previous];
+    const intersects =
+      (currentPoint[1] > point.lat) !== (previousPoint[1] > point.lat) &&
+      point.lng <
+        ((previousPoint[0] - currentPoint[0]) *
+          (point.lat - currentPoint[1])) /
+          (previousPoint[1] - currentPoint[1]) +
+          currentPoint[0];
+    if (intersects) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function pointInSearchCircle(
+  point: Coordinates,
+  center: Coordinates,
+  radiusMeters: number
+): boolean {
+  return (
+    Number.isFinite(point.lat) &&
+    Number.isFinite(point.lng) &&
+    calculateDistanceMeters(point, center) <= radiusMeters
+  );
+}
