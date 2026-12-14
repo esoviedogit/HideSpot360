@@ -34,6 +34,31 @@ export function getProximityLevel(distanceMeters: number): ProximityLevel {
   return 'CONGELADO';
 }
 
+export function getProximityLevelBySearchRadius(
+  distanceMeters: number,
+  searchRadiusMeters: number
+): ProximityLevel {
+  if (
+    !Number.isFinite(distanceMeters) ||
+    !Number.isFinite(searchRadiusMeters) ||
+    searchRadiusMeters <= 0
+  ) {
+    return 'CONGELADO';
+  }
+
+  const ratio = distanceMeters / searchRadiusMeters;
+  if (ratio > 0.55) {
+    return 'CONGELADO';
+  }
+  if (ratio >= 0.30) {
+    return 'FRIO';
+  }
+  if (ratio >= 0.12) {
+    return 'TIBIO';
+  }
+  return 'CALIENTE';
+}
+
 @Injectable({ providedIn: 'root' })
 export class HaversineDistanceService {
   measure(first: GeoPosition, second: GeoPosition): ProximityResult {

@@ -3,4 +3,5 @@ export interface PlayerPosition {
   lat: number;
   lng: number;
   bearing: number;
+  tilt?: number;
 }

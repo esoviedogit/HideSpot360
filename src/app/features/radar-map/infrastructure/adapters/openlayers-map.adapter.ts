@@ -44,6 +44,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
   private highlightedPathSignature: string | null = null;
   private searchZoneGeometry?: Polygon;
   private fittedSearchZone: string | null = null;
+  private hasInitializedPerimeterView = false;
 
   initialize(
     container: HTMLElement,
@@ -62,6 +63,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       : OpenLayersMapAdapter.DEFAULT_CENTER;
     const map = new OlMap({
       target: container,
+      controls: [],
       layers: [
         new TileLayer({ source: new OSM() }),
         new VectorLayer({
@@ -283,6 +285,22 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.map.updateSize();
   }
 
+  zoomIn(): void {
+    const view = this.map?.getView();
+    if (view) {
+      view.animate({ zoom: (view.getZoom() ?? 15) + 1, duration: 180 });
+      this.map?.updateSize();
+    }
+  }
+
+  zoomOut(): void {
+    const view = this.map?.getView();
+    if (view) {
+      view.animate({ zoom: Math.max(1, (view.getZoom() ?? 15) - 1), duration: 180 });
+      this.map?.updateSize();
+    }
+  }
+
   private isValidCenter(center: GeoPosition | null): center is GeoPosition {
     return (
       center !== null &&
@@ -327,6 +345,10 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     const signature = zone
       ? `${zone.centerLat}:${zone.centerLng}:${zone.radiusMeters}`
       : null;
+    if (signature !== this.activeSearchZoneSignature) {
+      this.hasInitializedPerimeterView = false;
+      this.fittedSearchZone = null;
+    }
     if (signature === this.activeSearchZoneSignature) {
       return;
     }
@@ -336,6 +358,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     if (!zone) {
       this.searchZoneGeometry = undefined;
       this.fittedSearchZone = null;
+      this.hasInitializedPerimeterView = false;
       return;
     }
 
@@ -351,7 +374,9 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     );
     this.searchZoneGeometry = circlePolygon;
     this.searchAreaSource.addFeature(new Feature(circlePolygon));
-    this.fitSearchZoneIfNeeded();
+    if (!this.hasInitializedPerimeterView) {
+      this.fitSearchZoneIfNeeded();
+    }
   }
 
   focusView(zone: SearchZone | null, playerPosition: GeoPosition | null): void {
@@ -390,7 +415,6 @@ export class OpenLayersMapAdapter implements RadarMapPort {
   ): void {
     this.hidingSpotSource.clear();
     const positionKey = position ? this.positionKey(position) : null;
-    const shouldCenter = positionKey !== null && positionKey !== this.hidingSpotViewSignature;
     this.hidingSpotPositionKey = positionKey;
     this.hidingSpotViewSignature = positionKey;
     if (!position) {
@@ -403,9 +427,6 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     });
     feature.setProperties({ color, avatarUrl });
     this.hidingSpotSource.addFeature(feature);
-    if (shouldCenter) {
-      this.map?.getView().animate({ center: coordinate, duration: 500 });
-    }
   }
 
   setSpottedHider(position: GeoPosition | null, avatarUrl?: string): void {
@@ -595,6 +616,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
     this.highlightedPathSignature = null;
     this.searchZoneGeometry = undefined;
     this.fittedSearchZone = null;
+      this.hasInitializedPerimeterView = false;
   }
 
   private animateSpottedHider(): void {
@@ -645,7 +667,8 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       !this.map ||
       !this.searchZoneGeometry ||
       !this.activeSearchZoneSignature ||
-      this.activeSearchZoneSignature === this.fittedSearchZone
+      this.activeSearchZoneSignature === this.fittedSearchZone ||
+      this.hasInitializedPerimeterView
     ) {
       return;
     }
@@ -661,6 +684,7 @@ export class OpenLayersMapAdapter implements RadarMapPort {
       size
     });
     this.fittedSearchZone = this.activeSearchZoneSignature;
+    this.hasInitializedPerimeterView = true;
   }
 
   private createAvatarPinIcon(avatarUrl: string, borderColor: string): Icon {

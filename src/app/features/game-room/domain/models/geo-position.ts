@@ -3,4 +3,5 @@ export interface GeoPosition {
   lng: number;
   imageId?: string;
   bearing?: number;
+  tilt?: number;
 }

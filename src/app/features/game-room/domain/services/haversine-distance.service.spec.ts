@@ -1,6 +1,7 @@
 import {
   calculateDistanceMeters,
-  getProximityLevel
+  getProximityLevel,
+  getProximityLevelBySearchRadius
 } from './haversine-distance.service';
 
 describe('HaversineDistanceService', () => {
@@ -17,5 +18,13 @@ describe('HaversineDistanceService', () => {
     expect(getProximityLevel(100.1)).toBe('TIBIO');
     expect(getProximityLevel(151)).toBe('FRIO');
     expect(getProximityLevel(501)).toBe('CONGELADO');
+  });
+
+  it('classifies proximity by search radius percentages', () => {
+    expect(getProximityLevelBySearchRadius(1200, 2000)).toBe('CONGELADO');
+    expect(getProximityLevelBySearchRadius(900, 2000)).toBe('FRIO');
+    expect(getProximityLevelBySearchRadius(400, 2000)).toBe('TIBIO');
+    expect(getProximityLevelBySearchRadius(240, 2000)).toBe('TIBIO');
+    expect(getProximityLevelBySearchRadius(200, 2000)).toBe('CALIENTE');
   });
 });

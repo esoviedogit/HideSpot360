@@ -94,13 +94,21 @@ export class MapillaryStreetViewerAdapter implements StreetViewerPort {
       const viewer = this.viewer;
       viewer.on('image', async (event) => {
         const bearing = await viewer.getBearing();
+        let tilt: number | undefined;
+        try {
+          const pointOfView = await viewer.getPointOfView();
+          tilt = Number.isFinite(pointOfView.tilt) ? pointOfView.tilt : undefined;
+        } catch {
+          tilt = undefined;
+        }
         const image = event.image;
 
         onPositionChanged({
           imageId: image.id,
           lat: image.lngLat.lat,
           lng: image.lngLat.lng,
-          bearing
+          bearing,
+          tilt
         });
       });
     } catch (error) {

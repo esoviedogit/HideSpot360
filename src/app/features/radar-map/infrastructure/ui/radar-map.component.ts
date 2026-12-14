@@ -5,6 +5,7 @@ import {
   ElementRef,
   ErrorHandler,
   EventEmitter,
+  HostListener,
   Input,
   OnChanges,
   OnDestroy,
@@ -29,6 +30,10 @@ import { RadarPlayerMarker } from '../../domain/models/radar-player-marker';
 import { RadarMapPort } from '../../domain/ports/radar-map.port';
 import { MapillaryPanoramaSearchAdapter } from '../adapters/mapillary-panorama-search.adapter';
 import { buildAvatarUrl } from '../../../../shared/domain/avatar';
+import {
+  getProximityLevelBySearchRadius,
+  ProximityLevel
+} from '../../../game-room/domain/services/haversine-distance.service';
 
 @Component({
   selector: 'app-radar-map',
@@ -69,6 +74,10 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   @Input() players: RadarPlayerMarker[] = [];
   @Input() localPlayerId: string | null = null;
   @Input() hidingSpot: GeoPosition | null = null;
+  @Input() showHidingSpot = false;
+  @Input() targetLocation: GeoPosition | null = null;
+  @Input() seekerProximity: ProximityLevel | null = null;
+  @Input() seekerDistanceMeters: number | null = null;
   @Input() winnerRole: PlayerRole | null = null;
   @Input() canNavigate = false;
   @Input() spottedHiderPosition: GeoPosition | null = null;
@@ -76,11 +85,17 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   @Input() highlightedSeekerPath: HighlightedSeekerPath | null = null;
 
   @Output() locationSelected = new EventEmitter<PanoramaLocation>();
+  @Output() locationConfirmed = new EventEmitter<GeoPosition>();
   @Output() captureRequested = new EventEmitter<void>();
 
   readonly expanded = signal(false);
   readonly isSearching = signal(false);
   readonly error = signal<string | null>(null);
+  readonly pendingLocation = signal<GeoPosition | null>(null);
+  readonly proximityFeedback = signal<ProximityLevel | null>(null);
+  readonly currentFeedbackAnimation = signal<ProximityLevel | null>(null);
+  readonly confirmCooldown = signal(false);
+  readonly camera360Blocked = signal(false);
 
   private map?: RadarMapPort;
   private mapContainerElement?: HTMLDivElement;
@@ -88,6 +103,8 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   private selectedClickTimer?: ReturnType<typeof setTimeout>;
   private selectedPanoramaTimer?: ReturnType<typeof setTimeout>;
   private selectedPlayerDisplayPosition: GeoPosition | null = null;
+  private confirmCooldownTimer?: ReturnType<typeof setTimeout>;
+  private feedbackTimer?: ReturnType<typeof setTimeout>;
   private viewReady = false;
   private isInitializing = false;
   private destroyed = false;
@@ -113,6 +130,15 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     return this.phase === 'FINISHED' || this.phase === 'TURN_SUMMARY' || this.expanded();
   }
 
+  @HostListener('window:keydown', ['$event'])
+  onKeydown(event: KeyboardEvent): void {
+    if (event.key.toLowerCase() === 'm' && this.phase !== 'LOBBY') {
+      event.preventDefault();
+      this.expanded.update((expanded) => !expanded);
+      this.scheduleMapResize();
+    }
+  }
+
   ngAfterViewInit(): void {
     this.viewReady = true;
     this.initializeMapIfReady();
@@ -121,16 +147,11 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   ngOnChanges(_changes: SimpleChanges): void {
     this.phaseState.set(this.phase);
     this.searchZoneState.set(this.activeSearchZone);
-    if (
-      _changes['initialCenter'] &&
-      this.initialCenter &&
-      Number.isFinite(this.initialCenter.lat) &&
-      Number.isFinite(this.initialCenter.lng) &&
-      this.map
-    ) {
-      this.map.setCenter(this.initialCenter);
-    }
     this.initializeMapIfReady();
+    if (_changes['phase'] && this.phase !== 'SEEKING') {
+      this.pendingLocation.set(null);
+      this.map?.setSelectedPanorama(null);
+    }
     if (
       (this.phase !== 'SEEKING' || this.role !== 'SEEKER') &&
       this.selectedPlayerDisplayPosition
@@ -149,6 +170,12 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
     }
     if (this.selectedClickTimer) {
       clearTimeout(this.selectedClickTimer);
+    }
+    if (this.confirmCooldownTimer) {
+      clearTimeout(this.confirmCooldownTimer);
+    }
+    if (this.feedbackTimer) {
+      clearTimeout(this.feedbackTimer);
     }
     this.map?.destroy();
     this.map = undefined;
@@ -171,6 +198,112 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
         : null);
     this.map?.updateSize();
     this.map?.focusView(this.activeSearchZone, playerPosition);
+  }
+
+  zoomIn(): void {
+    this.map?.updateSize();
+    this.map?.zoomIn();
+  }
+
+  zoomOut(): void {
+    this.map?.updateSize();
+    this.map?.zoomOut();
+  }
+
+  private restartAnimation(level: ProximityLevel): void {
+    if (this.feedbackTimer) {
+      clearTimeout(this.feedbackTimer);
+      this.feedbackTimer = undefined;
+    }
+    this.proximityFeedback.set(null);
+    this.currentFeedbackAnimation.set(null);
+    setTimeout(() => {
+      if (!this.destroyed) {
+        this.proximityFeedback.set(level);
+        this.currentFeedbackAnimation.set(level);
+      }
+    }, 15);
+  }
+
+  async confirmPendingLocation(): Promise<void> {
+    const position = this.pendingLocation();
+    if (!position || this.isSearching() || this.confirmCooldown()) {
+      return;
+    }
+
+    this.confirmCooldown.set(true);
+    if (this.confirmCooldownTimer) {
+      clearTimeout(this.confirmCooldownTimer);
+    }
+    this.confirmCooldownTimer = setTimeout(() => {
+      this.confirmCooldown.set(false);
+      this.confirmCooldownTimer = undefined;
+    }, 800);
+
+    this.locationConfirmed.emit(position);
+    await new Promise<void>((resolve) => setTimeout(resolve, 80));
+
+    let level = this.seekerProximity;
+    if (!level) {
+      const targetLocation = this.hidingSpot ?? this.targetLocation;
+      const radius = this.activeSearchZone?.radiusMeters;
+      if (targetLocation && radius && Number.isFinite(radius) && radius > 0) {
+        const distanceMeters = calculateDistanceMeters(position, targetLocation);
+        level = getProximityLevelBySearchRadius(distanceMeters, radius);
+      }
+    }
+
+    if (!level) {
+      this.error.set(null);
+      this.pendingLocation.set(position);
+      return;
+    }
+    this.restartAnimation(level);
+
+    if (level === 'CONGELADO' || level === 'FRIO') {
+      this.camera360Blocked.set(true);
+      if (this.feedbackTimer) {
+        clearTimeout(this.feedbackTimer);
+      }
+      this.feedbackTimer = setTimeout(() => {
+        this.proximityFeedback.set(null);
+        this.currentFeedbackAnimation.set(null);
+        this.feedbackTimer = undefined;
+      }, level === 'CONGELADO' ? 1400 : 1200);
+      return;
+    }
+
+    this.error.set(null);
+    this.camera360Blocked.set(false);
+    if (this.feedbackTimer) {
+      clearTimeout(this.feedbackTimer);
+    }
+    this.feedbackTimer = setTimeout(() => {
+      this.proximityFeedback.set(null);
+      this.currentFeedbackAnimation.set(null);
+      this.feedbackTimer = undefined;
+    }, 1200);
+    this.isSearching.set(true);
+    try {
+      const panorama = await this.radarMap.findNearestPanorama(
+        position.lat,
+        position.lng,
+        150
+      );
+      if (this.isSeekerOutsideSearchZone(panorama)) {
+        this.error.set('No se encontró una imagen dentro del perímetro marcado.');
+        return;
+      }
+      this.selectedPlayerDisplayPosition = position;
+      this.updateMap();
+      this.map?.setSelectedPanorama(panorama, position);
+      this.locationSelected.emit(panorama);
+      this.pendingLocation.set(null);
+    } catch (error: unknown) {
+      this.error.set(error instanceof Error ? error.message : 'Falló la búsqueda de panoramas.');
+    } finally {
+      this.isSearching.set(false);
+    }
   }
 
   private initializeMapIfReady(): void {
@@ -265,8 +398,9 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
       : [];
     const hider = finished ? this.players.find((player) => player.role === 'HIDER') : undefined;
     const showHidingSpot =
-      finished ||
-      (this.phase === 'SEEKING' && this.role === 'HIDER' && this.hidingSpot !== null);
+      (finished && this.hidingSpot !== null) ||
+      (this.phase === 'HIDING' && this.role === 'HIDER' && this.hidingSpot !== null) ||
+      (this.phase === 'SEEKING' && this.role === 'HIDER' && this.showHidingSpot && this.hidingSpot !== null);
     this.map.setSpottedHider(
       this.phase === 'SEEKING' && this.role === 'SEEKER'
         ? this.spottedHiderPosition
@@ -310,12 +444,25 @@ export class RadarMapComponent implements AfterViewInit, OnChanges, OnDestroy {
   }
 
   private async onLocationClicked(position: GeoPosition): Promise<void> {
+    await this.handleLocationClicked(position);
+  }
+
+  private async handleLocationClicked(position: GeoPosition): Promise<void> {
     if (!this.canNavigate || this.isSearching()) {
       return;
     }
 
     if (this.isSeekerOutsideSearchZone(position)) {
       this.error.set('Busca dentro del perímetro marcado');
+      return;
+    }
+
+    if (this.phase === 'SEEKING' && this.role === 'SEEKER') {
+      this.error.set(null);
+      this.pendingLocation.set(position);
+      this.selectedPlayerDisplayPosition = position;
+      this.updateMap();
+      this.map?.setSelectedPanorama(position, position);
       return;
     }
 

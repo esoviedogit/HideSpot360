@@ -25,7 +25,8 @@ import type {
 import {
   HaversineDistanceService,
   ProximityLevel,
-  SIGHTING_RADIUS_METERS
+  SIGHTING_RADIUS_METERS,
+  getProximityLevelBySearchRadius
 } from '../../domain/services/haversine-distance.service';
 import { ScoreCalculatorService } from '../../domain/services/score-calculator.service';
 import { SearchZoneService } from '../../domain/services/search-zone.service';
@@ -126,6 +127,8 @@ export class GameRoomFacade {
   readonly proximity = signal<ProximityLevel | null>(null);
   readonly spottedHiderPosition = signal<GeoPosition | null>(null);
   readonly captureCelebration = signal<CaptureCelebration | null>(null);
+  readonly locationGuessFeedback = signal<{ distanceMeters: number; pointsEarned: number } | null>(null);
+  readonly targetLocation = signal<GeoPosition | null>(null);
   readonly canAttemptCapture = computed(() => {
     const distance = this.distanceMeters();
     return (
@@ -147,6 +150,7 @@ export class GameRoomFacade {
   private captureCelebrationTimer?: ReturnType<typeof setTimeout>;
   private lastCaptureCelebrationKey: string | null = null;
   private autoConfirmAttempted = false;
+  private resolvingTargetImageId: string | null = null;
 
   constructor(
     @Inject(REALTIME_ROOM_PORT) private readonly realtimeRoom: RealtimeRoomPort,
@@ -410,6 +414,15 @@ export class GameRoomFacade {
       this.error.set('Muévete por el visor antes de fijar tu escondite.');
       return;
     }
+    if (
+      Number.isFinite(position.tilt) &&
+      ((position.tilt ?? 0) < -25 || (position.tilt ?? 0) > 35)
+    ) {
+      this.error.set(
+        'Apunta la cámara hacia la calle o el entorno (entre -25° y 35°) antes de confirmar.'
+      );
+      return;
+    }
 
     this.error.set(null);
     this.autoConfirmAttempted = true;
@@ -417,6 +430,7 @@ export class GameRoomFacade {
       position,
       state.settings.searchRadiusMeters
     );
+    this.targetLocation.set(position);
     const activeHidingClue: HidingClue | null = position.imageId
       ? {
           imageId: position.imageId,
@@ -462,12 +476,13 @@ export class GameRoomFacade {
     this.spottedHiderPosition.set(null);
     let closestPosition = player.closestPosition;
     let closestDistanceMeters = player.closestDistanceMeters;
-    if (state.hidingSpot) {
-      const result = this.distanceService.measure(nextPosition, state.hidingSpot);
+    const target = state.hidingSpot ?? this.targetLocation();
+    if (target) {
+      const result = this.distanceService.measure(nextPosition, target);
       this.distanceMeters.set(Math.round(result.distanceMeters));
       this.proximity.set(result.level);
       if (result.distanceMeters <= SIGHTING_RADIUS_METERS) {
-        this.spottedHiderPosition.set(state.hidingSpot);
+        this.spottedHiderPosition.set(target);
       }
       if (closestDistanceMeters === null || result.distanceMeters < closestDistanceMeters) {
         closestDistanceMeters = result.distanceMeters;
@@ -495,6 +510,70 @@ export class GameRoomFacade {
       closestDistanceMeters
     });
 
+  }
+
+  async confirmSeekerLocation(position: GeoPosition): Promise<void> {
+    const state = this.roomState();
+    const player = this.localPlayer();
+    if (
+      !state ||
+      !player ||
+      player.role !== 'SEEKER' ||
+      state.phase !== 'SEEKING'
+    ) {
+      return;
+    }
+    let target = state.hidingSpot ?? this.targetLocation();
+    if (
+      !target &&
+      state.activeHidingClue?.imageId &&
+      state.activeHidingClue.imageId !== this.resolvingTargetImageId
+    ) {
+      this.resolvingTargetImageId = state.activeHidingClue.imageId;
+      target = await this.hidingClueProvider.getTargetPosition(
+        state.activeHidingClue.imageId
+      );
+      if (target) {
+        this.targetLocation.set(target);
+        this.resolvingTargetImageId = null;
+      }
+    }
+    if (!target) {
+      return;
+    }
+    if (this.isSeekerOutsideZone(position, state.activeSearchZone)) {
+      this.error.set('Busca dentro del perímetro marcado.');
+      return;
+    }
+
+    this.updateSeekerPosition(position);
+    const measurement = this.distanceService.measure(position, target);
+    const level = getProximityLevelBySearchRadius(
+      measurement.distanceMeters,
+      state.settings.searchRadiusMeters
+    );
+    this.distanceMeters.set(Math.round(measurement.distanceMeters));
+    this.proximity.set(level);
+    const pointsEarned = Math.max(0, 1000 - Math.round(measurement.distanceMeters));
+    this.locationGuessFeedback.set({
+      distanceMeters: Math.round(measurement.distanceMeters),
+      pointsEarned
+    });
+
+    const roundScore = player.roundScore + pointsEarned;
+    const updatedPlayer = {
+      ...this.localPlayer(),
+      id: player.id,
+      roundScore
+    } as Player;
+    const players = mergePlayers(this.roomState()?.players ?? [], [updatedPlayer]);
+    this.localPlayer.set(updatedPlayer);
+    this.players.set(players);
+    void this.publishState({
+      ...this.roomState()!,
+      players,
+      updatedAt: Date.now()
+    });
   }
 
   attemptCaptureHider(): void {
@@ -857,6 +936,26 @@ export class GameRoomFacade {
     if (localPlayer) {
       this.localPlayer.set(localPlayer);
     }
+    if (state.phase === 'SEEKING' && state.hidingSpot) {
+      this.targetLocation.set(state.hidingSpot);
+    } else if (
+      state.phase === 'SEEKING' &&
+      this.localRole() === 'SEEKER' &&
+      state.activeHidingClue?.imageId &&
+      this.resolvingTargetImageId !== state.activeHidingClue.imageId
+    ) {
+      this.resolvingTargetImageId = state.activeHidingClue.imageId;
+      void this.hidingClueProvider
+        .getTargetPosition(state.activeHidingClue.imageId)
+        .then((target) => {
+          if (target) {
+            this.targetLocation.set(target);
+          }
+        })
+        .catch(() => {
+          this.resolvingTargetImageId = null;
+        });
+    }
     if (state.phase !== 'SEEKING') {
       this.spottedHiderPosition.set(null);
     }
@@ -1017,6 +1116,9 @@ export class GameRoomFacade {
     this.distanceMeters.set(null);
     this.proximity.set(null);
     this.spottedHiderPosition.set(null);
+    this.locationGuessFeedback.set(null);
+    this.targetLocation.set(null);
+    this.resolvingTargetImageId = null;
     void this.publishState({
       ...state,
       phase: 'HIDING',
@@ -1358,6 +1460,22 @@ export class GameRoomFacade {
     this.spottedHiderPosition.set(null);
     this.currentPosition.set(null);
     this.currentPosition.set(null);
+    this.locationGuessFeedback.set(null);
+    this.targetLocation.set(null);
+    this.resolvingTargetImageId = null;
+  }
+
+  private isSeekerOutsideZone(
+    position: GeoPosition,
+    zone: RoomState['activeSearchZone']
+  ): boolean {
+    if (!zone) {
+      return false;
+    }
+    return this.distanceService.measure(position, {
+      lat: zone.centerLat,
+      lng: zone.centerLng
+    }).distanceMeters > zone.radiusMeters;
   }
 
   private stopTimer(): void {

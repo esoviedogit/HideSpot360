@@ -2,11 +2,35 @@
   class="radar-shell"
   [class.expanded]="isExpanded"
   [class.results]="phase === 'FINISHED' || phase === 'TURN_SUMMARY'"
+  [class.congelado]="proximityFeedback() === 'CONGELADO'"
+  [class.frio]="proximityFeedback() === 'FRIO'"
+  [class.tibio]="proximityFeedback() === 'TIBIO'"
+  [class.caliente]="proximityFeedback() === 'CALIENTE'"
+  [class.feedback-congelado]="currentFeedbackAnimation() === 'CONGELADO'"
+  [class.feedback-frio]="currentFeedbackAnimation() === 'FRIO'"
   aria-label="Mapa de juego"
 >
     <div #mapContainer class="map-container"></div>
     @if (phase !== 'FINISHED' && phase !== 'TURN_SUMMARY') {
       <div class="map-actions">
+        <button
+          class="map-action-button"
+          type="button"
+          title="Alejar"
+          aria-label="Alejar"
+          (click)="zoomOut()"
+        >
+          −
+        </button>
+        <button
+          class="map-action-button"
+          type="button"
+          title="Acercar"
+          aria-label="Acercar"
+          (click)="zoomIn()"
+        >
+          +
+        </button>
         <button
           class="map-action-button"
           type="button"
@@ -16,15 +40,41 @@
         >
           🎯
         </button>
-        <button
-          class="expand-button"
-          type="button"
-          [attr.aria-label]="isExpanded ? 'Contraer mapa' : 'Expandir mapa'"
-          (click)="toggleExpanded()"
-        >
-          {{ isExpanded ? '−' : '+' }}
-        </button>
       </div>
+      @if (pendingLocation(); as pending) {
+        <button
+          class="confirm-location-button"
+          type="button"
+          [disabled]="isSearching() || confirmCooldown()"
+          (click)="confirmPendingLocation()"
+        >
+          {{ isSearching() ? 'Localizando…' : 'Confirmar ubicación' }}
+        </button>
+      }
+    }
+    @if (camera360Blocked()) {
+      <div class="camera360-blocked" role="status">
+        Cámara 360° bloqueada – Acércate a zona tibia para desbloquear
+      </div>
+    }
+    @if (proximityFeedback(); as level) {
+      @if (level === 'CONGELADO') {
+        <div class="proximity-toast frozen-toast" role="status">
+          ¡Congelado! Estás muy lejos para explorar en 360°
+        </div>
+      } @else if (level === 'FRIO') {
+        <div class="proximity-toast cold-toast" role="status">
+          Frío… acércate a zona tibia para activar la vista 360°
+        </div>
+      } @else if (level === 'TIBIO') {
+        <div class="proximity-toast warm-toast" role="status">
+          Tibio – vista 360° desbloqueada
+        </div>
+      } @else if (level === 'CALIENTE') {
+        <div class="proximity-toast hot-toast" role="status">
+          ¡Caliente! Estás muy cerca
+        </div>
+      }
     }
     @if (isSearching()) {
       <div class="map-message">Buscando panorámica 360°…</div>
@@ -37,13 +87,6 @@
           </button>
         }
       </div>
-    }
-    @if (canNavigate && phase !== 'FINISHED') {
-      <span class="map-hint">
-        {{ role === 'HIDER'
-          ? 'Explora todo el mapa y toca una calle para esconderte.'
-          : 'Toca una calle dentro del perímetro para buscar.' }}
-      </span>
     }
     @if (phase === 'FINISHED' || phase === 'TURN_SUMMARY') {
       <span class="map-hint result-hint">Escondite y acercamiento de los buscadores</span>

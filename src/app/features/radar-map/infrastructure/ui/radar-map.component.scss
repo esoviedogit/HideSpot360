@@ -18,20 +18,26 @@
 
 .radar-shell {
   position: relative;
-  width: min(310px, calc(100vw - 32px));
-  height: 220px;
+  width: 240px;
+  height: 180px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.55);
   border-radius: 18px;
   background: #dce5e8;
   box-shadow: 0 16px 46px rgba(0, 0, 0, 0.38);
   pointer-events: auto;
-  transition: width 180ms ease, height 180ms ease, border-radius 180ms ease;
+  transition: width 220ms ease, height 220ms ease, border-radius 180ms ease, box-shadow 180ms ease;
+}
+
+.radar-shell:hover {
+  width: 420px;
+  height: 320px;
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.48);
 }
 
 .radar-shell.expanded {
-  width: min(600px, calc(100vw - 32px));
-  height: min(70vh, 570px);
+  width: 420px;
+  height: 320px;
 }
 
 .radar-shell.results {
@@ -46,6 +52,7 @@
   width: 100%;
   height: 100%;
   min-height: 180px;
+  z-index: 1;
 }
 
 .map-actions {
@@ -55,6 +62,26 @@
   right: 10px;
   display: flex;
   gap: 6px;
+}
+
+.confirm-location-button {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 12px;
+  min-height: 38px;
+  padding: 0 14px;
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 10px;
+  color: #081810;
+  background: linear-gradient(135deg, #67edbe, #b9fbdc);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 900;
+  pointer-events: auto;
 }
 
 .map-action-button,
@@ -72,11 +99,6 @@
   font-weight: 700;
 }
 
-.expand-button {
-  position: static;
-  padding: 0;
-}
-
 .perimeter-link {
   display: inline;
   min-height: 0;
@@ -89,6 +111,124 @@
   font: inherit;
   font-weight: 900;
   text-decoration: underline;
+}
+
+.radar-shell.congelado {
+  border-color: #60a5fa;
+  box-shadow:
+    0 0 0 2px rgba(96, 165, 250, 0.38),
+    inset 0 0 18px rgba(186, 230, 253, 0.12),
+    0 16px 46px rgba(30, 64, 175, 0.42);
+  animation: frozen-border 1.4s ease-out;
+}
+
+.radar-shell.feedback-congelado::before {
+  content: '';
+  position: absolute;
+  z-index: 1000;
+  inset: 0;
+  border: 3px solid rgba(56, 189, 248, 0.95);
+  border-radius: inherit;
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow:
+    inset 0 0 35px rgba(56, 189, 248, 0.85),
+    0 0 18px rgba(56, 189, 248, 0.65);
+  pointer-events: none;
+  animation: frozen-shake 1.4s ease-out;
+}
+
+.radar-shell.feedback-frio::after {
+  z-index: 1000;
+  animation: pulseRing 1.2s ease-out;
+}
+
+.radar-shell.congelado .confirm-location-button {
+  animation: marker-shake 420ms ease-in-out 3;
+}
+
+.radar-shell.frio::after {
+  content: '';
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 40%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, 50%);
+  border: 2px solid rgba(125, 211, 252, 0.78);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: cold-radar-wave 1.2s ease-out;
+}
+
+.proximity-toast,
+.camera360-blocked {
+  position: absolute;
+  z-index: 1001;
+  left: 50%;
+  max-width: calc(100% - 32px);
+  transform: translateX(-50%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 8px 11px;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.92);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  font-size: 10px;
+  font-weight: 900;
+  text-align: center;
+  pointer-events: none;
+}
+
+.proximity-toast {
+  bottom: 58px;
+}
+
+.camera360-blocked {
+  top: 52px;
+  color: #dbeafe;
+  background: rgba(30, 58, 138, 0.92);
+}
+
+.frozen-toast {
+  border-color: rgba(147, 197, 253, 0.5);
+}
+
+.cold-toast {
+  border-color: rgba(125, 211, 252, 0.5);
+}
+
+.warm-toast {
+  border-color: rgba(251, 191, 36, 0.58);
+  background: rgba(120, 53, 15, 0.92);
+}
+
+.hot-toast {
+  border-color: rgba(248, 113, 113, 0.7);
+  background: rgba(127, 29, 29, 0.94);
+  animation: hot-pulse 700ms ease-in-out infinite alternate;
+}
+
+@keyframes frozen-border {
+  0% { filter: brightness(1.28) saturate(0.7); }
+  100% { filter: brightness(1) saturate(1); }
+}
+
+@keyframes marker-shake {
+  0%, 100% { transform: translateX(-50%) translateX(0); }
+  20% { transform: translateX(-50%) translateX(-5px); }
+  40% { transform: translateX(-50%) translateX(5px); }
+  60% { transform: translateX(-50%) translateX(-4px); }
+  80% { transform: translateX(-50%) translateX(4px); }
+}
+
+@keyframes cold-radar-wave {
+  0% { width: 18px; height: 18px; opacity: 0.95; }
+  100% { width: 170px; height: 170px; opacity: 0; }
+}
+
+@keyframes hot-pulse {
+  to { filter: brightness(1.25); transform: translateX(-50%) scale(1.04); }
 }
 
 .map-hint,

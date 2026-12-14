@@ -26,7 +26,8 @@ describe('GameRoomFacade', () => {
       'onRoomEvent'
     ]);
     hidingCluePort = jasmine.createSpyObj<HidingCluePort>('HidingCluePort', [
-      'getHidingClue'
+      'getHidingClue',
+      'getTargetPosition'
     ]);
     realtimePort.joinRoom.and.callFake(async (_roomCode: string, player: Player) => ({
       players: [player]
@@ -41,6 +42,7 @@ describe('GameRoomFacade', () => {
       imageUrl: 'https://images.example/hiding-clue.jpg',
       neighborhoodHint: 'Centro'
     }));
+    hidingCluePort.getTargetPosition.and.resolveTo(null);
     realtimePort.onRoomEvent.and.callFake((handler) => {
       publishRoomEvent = handler;
       return () => {};

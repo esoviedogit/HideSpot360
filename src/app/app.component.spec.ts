@@ -58,7 +58,8 @@ describe('AppComponent', () => {
     realtimePort.leaveRoom.and.resolveTo();
     realtimePort.onRoomEvent.and.returnValue(() => {});
     const hidingCluePort = jasmine.createSpyObj<HidingCluePort>('HidingCluePort', [
-      'getHidingClue'
+      'getHidingClue',
+      'getTargetPosition'
     ]);
     hidingCluePort.getHidingClue.and.resolveTo({
       imageId: 'image',
@@ -66,6 +67,7 @@ describe('AppComponent', () => {
       imageUrl: null,
       neighborhoodHint: null
     });
+    hidingCluePort.getTargetPosition.and.resolveTo(null);
 
     await TestBed.configureTestingModule({
       imports: [AppComponent],

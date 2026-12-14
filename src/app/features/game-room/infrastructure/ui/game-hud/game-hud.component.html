@@ -30,10 +30,15 @@
     [players]="radarPlayers()"
     [localPlayerId]="gameRoom.localPlayer()?.id ?? null"
     [hidingSpot]="visibleHidingSpot()"
+    [showHidingSpot]="isHidingSpotVisible()"
+    [targetLocation]="null"
+    [seekerProximity]="gameRoom.proximity()"
+    [seekerDistanceMeters]="gameRoom.distanceMeters()"
     [spottedHiderPosition]="gameRoom.spottedHiderPosition()"
     [hiderAvatarUrl]="currentHiderAvatarUrl()"
     [canNavigate]="canNavigateMap()"
     (locationSelected)="onMapLocationSelected($event)"
+    (locationConfirmed)="onLocationConfirmed($event)"
     (captureRequested)="onCaptureRequested()"
   />
   <section class="game-hud" aria-label="Estado de la partida">
@@ -46,10 +51,35 @@
           <p class="eyebrow">{{ turnProgress() }}</p>
         </div>
       </div>
-      <div class="countdown" [class.urgent]="gameRoom.secondsRemaining() <= 10">
+      <div
+        class="countdown"
+        [class.warning]="gameRoom.secondsRemaining() > 10 && gameRoom.secondsRemaining() <= 15"
+        [class.urgent]="gameRoom.secondsRemaining() <= 10"
+      >
         <span class="timer-icon">◷</span>
         {{ formatTime(gameRoom.secondsRemaining()) }}
       </div>
+      @if (gameRoom.localRole() === 'SEEKER' && gameRoom.phase() === 'SEEKING') {
+        <div
+          class="topbar-proximity"
+          [class.congelado]="gameRoom.proximity() === 'CONGELADO'"
+          [class.frio]="gameRoom.proximity() === 'FRIO'"
+          [class.tibio]="gameRoom.proximity() === 'TIBIO'"
+          [class.caliente]="gameRoom.proximity() === 'CALIENTE'"
+          [class.avistado]="gameRoom.proximity() === 'AVISTADO'"
+          [attr.aria-label]="
+            gameRoom.distanceMeters() !== null
+              ? gameRoom.proximity() + ' a ' + gameRoom.distanceMeters() + ' metros'
+              : 'Buscando escondite'
+          "
+        >
+          <span class="topbar-proximity-dot"></span>
+          <strong>{{ gameRoom.proximity() ?? 'BUSCANDO' }}</strong>
+          @if (gameRoom.distanceMeters() !== null) {
+            <small>{{ gameRoom.distanceMeters() }} m</small>
+          }
+        </div>
+      }
       <button
         class="sound-toggle"
         type="button"
@@ -66,13 +96,13 @@
 
     @if (gameRoom.localRole() === 'HIDER' && gameRoom.phase() === 'SEEKING') {
       <button
-        class="role-badge seeker"
-        style="pointer-events: auto"
+        class="hiding-spot-toggle"
         type="button"
-        [attr.aria-pressed]="showMyHidingSpot()"
+        [attr.aria-pressed]="isHidingSpotVisible()"
         (click)="toggleMyHidingSpot()"
       >
-        {{ showMyHidingSpot() ? '🙈 Ocultar mi escondite' : '👁️ Ver mi escondite' }}
+        <span aria-hidden="true">{{ isHidingSpotVisible() ? '🙈' : '👁️' }}</span>
+        <span>{{ isHidingSpotVisible() ? 'Ocultar mi escondite' : 'Ver mi escondite' }}</span>
       </button>
     }
 
@@ -88,27 +118,12 @@
     }
 
     @if (gameRoom.localRole() === 'SEEKER' && gameRoom.phase() === 'SEEKING') {
-      <div
-        class="proximity-card"
-        [class.frio]="gameRoom.proximity() === 'FRIO'"
-        [class.tibio]="gameRoom.proximity() === 'TIBIO'"
-        [class.caliente]="gameRoom.proximity() === 'CALIENTE'"
-        [class.avistado]="gameRoom.proximity() === 'AVISTADO'"
-      >
-        <div class="proximity-indicator">
-          <span></span><span></span><span></span>
+      @if (gameRoom.locationGuessFeedback(); as guess) {
+        <div class="guess-feedback" role="status">
+          <strong>{{ guess.distanceMeters }} m</strong>
+          <span>+{{ guess.pointsEarned }} pts</span>
         </div>
-        <div class="proximity-copy">
-          <strong>{{ gameRoom.proximity() ?? 'BUSCANDO' }}</strong>
-          <small>
-            @if (gameRoom.distanceMeters() !== null) {
-              A {{ gameRoom.distanceMeters() }} m del escondite
-            } @else {
-              Explora el perímetro para encontrar el escondite
-            }
-          </small>
-        </div>
-      </div>
+      }
       @if (gameRoom.canAttemptCapture()) {
         <button class="capture-button" type="button" (click)="gameRoom.attemptCaptureHider()">
           🎯 ¡LO VI! Capturar ahora
@@ -172,6 +187,15 @@
             <span class="rank-player">
               <strong>{{ player.nickname }}</strong>
               <small>{{ player.totalScore }} pts</small>
+              @if (player.role === 'SEEKER') {
+                <small class="rank-proximity">
+                  @if (player.id === gameRoom.localPlayer()?.id && gameRoom.distanceMeters() !== null) {
+                    {{ gameRoom.proximity() }} · {{ gameRoom.distanceMeters() }} m
+                  } @else if (player.closestDistanceMeters !== null) {
+                    Mejor: {{ player.closestDistanceMeters | number: '1.0-0' }} m
+                  }
+                </small>
+              }
             </span>
             @if (player.id === gameRoom.roomState()?.hiderId) {
               <span class="hider-turn-badge">Turno {{ (gameRoom.roomState()?.currentTurnIndex ?? 0) + 1 }}/{{ gameRoom.roomState()?.turnQueue?.length ?? 0 }}</span>
@@ -221,7 +245,7 @@
               class="hiding-clue-photo"
               type="button"
               [attr.aria-label]="isHidingClueExpanded() ? 'Contraer foto pista' : 'Ampliar foto pista'"
-              (click)="toggleHidingClueExpanded()"
+              (click)="openHidingClueLightbox()"
             >
               <img [src]="clue.imageUrl" alt="Vista 360° desde el escondite" />
             </button>
@@ -235,6 +259,28 @@
       </section>
     }
   </aside>
+}
+
+@if (isHidingClueLightboxOpen()) {
+  <div
+    class="clue-lightbox"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Foto pista ampliada"
+    (click)="closeHidingClueLightbox()"
+  >
+    <button
+      class="clue-lightbox-close"
+      type="button"
+      aria-label="Cerrar foto pista"
+      (click)="closeHidingClueLightbox(); $event.stopPropagation()"
+    >
+      ×
+    </button>
+    @if (gameRoom.roomState()?.activeHidingClue?.imageUrl; as imageUrl) {
+      <img [src]="imageUrl" alt="Foto pista ampliada" (click)="$event.stopPropagation()" />
+    }
+  </div>
 }
 
 @if (

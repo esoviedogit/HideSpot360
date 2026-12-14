@@ -4,3 +4,15 @@
   height: 100vh;
   position: relative;
 }
+
+:host ::ng-deep .mly-direction,
+:host ::ng-deep .mly-direction-control,
+:host ::ng-deep .mly-controls,
+:host ::ng-deep .mly-button {
+  transform: scale(0.82);
+  transform-origin: center bottom;
+}
+
+:host ::ng-deep .mly-direction {
+  bottom: 12px !important;
+}

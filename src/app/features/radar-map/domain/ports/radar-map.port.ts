@@ -23,6 +23,8 @@ export interface RadarMapPort {
   ): void;
   setClosestApproaches(approaches: ClosestApproach[], hidingSpot: GeoPosition | null): void;
   setSelectedPanorama(position: GeoPosition | null, clickedPosition?: GeoPosition): void;
+  zoomIn(): void;
+  zoomOut(): void;
   updateSize(): void;
   destroy(): void;
 }

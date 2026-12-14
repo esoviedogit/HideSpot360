@@ -30,19 +30,21 @@ const DEFAULT_RADAR_CENTER: GeoPosition = { lat: 7.1193, lng: -73.1227 };
 export class GameHudComponent {
   @Output() readonly mapLocationSelected = new EventEmitter<PanoramaLocation>();
 
-  readonly showMyHidingSpot = signal(false);
+  readonly isHidingSpotVisible = signal(false);
   readonly isRankingExpanded = signal(true);
   readonly isHidingClueExpanded = signal(false);
   readonly isHidingClueMinimized = signal(false);
+  readonly isHidingClueLightboxOpen = signal(false);
   readonly visibleHidingSpot = computed(() => {
     if (
       this.gameRoom.phase() !== 'SEEKING' ||
       this.gameRoom.localRole() !== 'HIDER' ||
-      !this.showMyHidingSpot()
+      !this.isHidingSpotVisible()
     ) {
       return null;
     }
-    return this.gameRoom.roomState()?.hidingSpot ?? null;
+    return this.gameRoom.roomState()?.hidingSpot ??
+      this.gameRoom.targetLocation();
   });
   readonly podiumPlayers = computed(() => this.gameRoom.rankedPlayers().slice(0, 3));
   readonly turnSummaryPlayers = computed(() =>
@@ -255,8 +257,12 @@ export class GameHudComponent {
     readonly gameSound: GameSoundService
   ) {
     effect(() => {
-      if (this.gameRoom.phase() !== 'SEEKING' || this.gameRoom.localRole() !== 'HIDER') {
-        this.showMyHidingSpot.set(false);
+      if (
+        this.gameRoom.phase() !== 'SEEKING' ||
+        this.gameRoom.localRole() !== 'HIDER'
+      ) {
+        this.isHidingSpotVisible.set(false);
+      } else {
       }
     });
     effect(() => {
@@ -281,6 +287,10 @@ export class GameHudComponent {
     this.mapLocationSelected.emit(position);
   }
 
+  onLocationConfirmed(position: GeoPosition): void {
+    void this.gameRoom.confirmSeekerLocation(position);
+  }
+
   onCaptureRequested(): void {
     this.gameRoom.attemptCaptureHider();
   }
@@ -290,7 +300,8 @@ export class GameHudComponent {
   }
 
   toggleMyHidingSpot(): void {
-    this.showMyHidingSpot.update((visible) => !visible);
+    const visible = !this.isHidingSpotVisible();
+    this.isHidingSpotVisible.set(visible);
   }
 
   toggleHidingClueExpanded(): void {
@@ -299,6 +310,14 @@ export class GameHudComponent {
 
   toggleHidingClueMinimized(): void {
     this.isHidingClueMinimized.update((minimized) => !minimized);
+  }
+
+  openHidingClueLightbox(): void {
+    this.isHidingClueLightboxOpen.set(true);
+  }
+
+  closeHidingClueLightbox(): void {
+    this.isHidingClueLightboxOpen.set(false);
   }
 
   formatTime(totalSeconds: number): string {

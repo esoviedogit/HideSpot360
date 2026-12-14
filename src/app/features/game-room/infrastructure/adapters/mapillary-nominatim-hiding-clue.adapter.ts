@@ -33,6 +33,47 @@ export class MapillaryNominatimHidingClueAdapter implements HidingCluePort {
     return { ...clue, imageUrl, neighborhoodHint };
   }
 
+  async getTargetPosition(imageId: string): Promise<GeoPosition | null> {
+    if (
+      !this.platform.isBrowser() ||
+      !imageId ||
+      !this.mapillaryToken ||
+      this.mapillaryToken === 'YOUR_MAPILLARY_ACCESS_TOKEN'
+    ) {
+      return null;
+    }
+    try {
+      const url = new URL(`https://graph.mapillary.com/${encodeURIComponent(imageId)}`);
+      url.searchParams.set('fields', 'geometry');
+      url.searchParams.set('access_token', this.mapillaryToken);
+      const response = await fetch(url.toString());
+      if (!response.ok) {
+        return null;
+      }
+      const result: unknown = await response.json();
+      if (!isRecord(result) || !isRecord(result['geometry'])) {
+        return null;
+      }
+      const coordinates = result['geometry']['coordinates'];
+      if (!Array.isArray(coordinates) || coordinates.length < 2) {
+        return null;
+      }
+      const lng = coordinates[0];
+      const lat = coordinates[1];
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng)
+      ) {
+        return null;
+      }
+      return { lat, lng, imageId };
+    } catch {
+      return null;
+    }
+  }
+
   private async fetchImageUrl(imageId: string): Promise<string | null> {
     if (!this.mapillaryToken || this.mapillaryToken === 'YOUR_MAPILLARY_ACCESS_TOKEN') {
       throw new Error('Configure a valid Mapillary token to load the hiding clue.');
